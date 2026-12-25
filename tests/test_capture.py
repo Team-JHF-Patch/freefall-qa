@@ -9,6 +9,7 @@ from PIL import Image, ImageDraw
 from freefall_qa.capture import (
     build_contact_sheet,
     build_contact_sheets,
+    capture_window_d3d9,
     frame_signature,
     image_stats,
     mean_image_diff,
@@ -91,3 +92,28 @@ def test_contact_sheet_builders(tmp_path: Path):
     assert sheets[0]["scene_range"] == [1, 4]
     assert sheets[2]["scene_range"] == [9, 9]
     assert Path(sheets[0]["path"]).is_file()
+
+
+def test_capture_window_d3d9_timeout_cancels_pending_request(tmp_path: Path):
+    cancelled: list[int] = []
+
+    class _FakeExports:
+        @staticmethod
+        def request_frame_capture(_out_path: str):
+            return {"ok": True, "busy": False, "seq": 24}
+
+        @staticmethod
+        def poll_frame_capture():
+            return {"seq": 24, "done": False, "pending": True, "inFlight": False, "error": None}
+
+        @staticmethod
+        def cancel_frame_capture(seq: int):
+            cancelled.append(seq)
+            return {"ok": True, "cleared": True, "seq": seq}
+
+    class _FakeScript:
+        exports_sync = _FakeExports()
+
+    with pytest.raises(RuntimeError, match=r"ERR_FFQA_D3D9_CAPTURE_TIMEOUT: seq=24 .*pending=True inFlight=False"):
+        capture_window_d3d9(_FakeScript(), tmp_path / "live.raw", timeout_s=0.05)
+    assert cancelled == [24]

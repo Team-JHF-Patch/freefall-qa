@@ -507,6 +507,8 @@ def register_profile_tools(
         alive = _session_is_alive()
         use_d3d9 = profile.capture.mode == "d3d9" or bool(isinstance(st, dict) and st.get("use_d3d9_capture"))
         if use_d3d9:
+            if isinstance(st, dict) and st.get("d3d9_capture_degraded"):
+                return None, "d3d9_capture_degraded"
             if alive and client_latest_native_path.is_file():
                 try:
                     with Image.open(client_latest_native_path) as opened:
@@ -750,6 +752,7 @@ def register_profile_tools(
 
         same_frame_s = float(watchdog.get("same_frame_s") or 0.0)
         status_age_s = _parse_status_age_s(st.get("updated_at"))
+        degraded = bool(st.get("d3d9_capture_degraded"))
         threshold = max(1.0, float(stall_threshold_s))
         stall_reason = None
         if not target_pids or not running:
@@ -760,6 +763,10 @@ def register_profile_tools(
             health = "stalled"
             stalled = True
             stall_reason = "status_stale"
+        elif degraded:
+            health = "degraded"
+            stalled = True
+            stall_reason = "d3d9_capture_degraded"
         elif same_frame_s >= threshold:
             health = "stalled"
             stalled = True
@@ -782,6 +789,9 @@ def register_profile_tools(
             "same_frame_s": same_frame_s,
             "stall_threshold_s": threshold,
             "last_cmd_age_s": watchdog.get("last_cmd_age_s"),
+            "d3d9_capture_degraded": degraded,
+            "d3d9_last_error": st.get("d3d9_last_error"),
+            "capture_req": frida_st.get("captureReq"),
             "lastDiHr": counts.get("lastDiHr"),
             "diGetDeviceState": counts.get("diGetDeviceState"),
             "diInjected": counts.get("diInjected"),

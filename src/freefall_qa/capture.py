@@ -248,14 +248,27 @@ def capture_window_d3d9(frida_script, raw_path: Path, timeout_s: float = 2.0) ->
     target_seq = int(req.get("seq") or 0)
     deadline = time.monotonic() + float(timeout_s)
     res = None
+    last_polled = None
     while time.monotonic() < deadline:
         polled = frida_script.exports_sync.poll_frame_capture()
+        last_polled = polled
         if polled and int(polled.get("seq") or 0) == target_seq and polled.get("done"):
             res = polled
             break
         time.sleep(0.015)
     if res is None:
-        raise RuntimeError(f"ERR_FFQA_D3D9_CAPTURE_TIMEOUT: seq={target_seq}")
+        # Clear pending requests on timeout so subsequent frames do not stick at CAPTURE_BUSY.
+        cancel_fn = getattr(frida_script.exports_sync, "cancel_frame_capture", None)
+        if callable(cancel_fn):
+            try:
+                cancel_fn(target_seq)
+            except Exception:
+                pass
+        lp = last_polled if isinstance(last_polled, dict) else {}
+        raise RuntimeError(
+            f"ERR_FFQA_D3D9_CAPTURE_TIMEOUT: seq={target_seq} "
+            f"pending={lp.get('pending')} inFlight={lp.get('inFlight')} err={lp.get('error')}"
+        )
     if not res.get("ok"):
         raise RuntimeError(f"ERR_FFQA_D3D9_CAPTURE_FAILED: {res.get('error')}")
 

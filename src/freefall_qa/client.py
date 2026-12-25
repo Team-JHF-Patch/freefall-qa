@@ -92,6 +92,10 @@ class FreefallGameClient:
         self.frida_session = None
         self.frida_script = None
         self.use_d3d9_capture = False
+        self.d3d9_capture_degraded = False
+        self.d3d9_last_error: str | None = None
+        self.latest_native_source: str | None = None
+        self._last_pulse_activate_t = 0.0
         self.stop_event = asyncio.Event()
         self.frame_trigger = asyncio.Event()
         self.cmd_seq = 0
@@ -134,6 +138,25 @@ class FreefallGameClient:
         if sig_changed and (ts - self._last_sync_t) >= 0.25:
             return True
         return (ts - self._last_sync_t) >= 1.5
+
+    def _maybe_pulse_activate(self, reason: str, cooldown_s: float = 3.0) -> dict | None:
+        if self.frida_script is None:
+            return None
+        now = time.monotonic()
+        if cooldown_s > 0.0 and self._last_pulse_activate_t > 0.0 and (now - self._last_pulse_activate_t) < cooldown_s:
+            return None
+        exports = getattr(self.frida_script, "exports_sync", None)
+        pulse_fn = getattr(exports, "pulse_activate", None)
+        if not callable(pulse_fn):
+            return None
+        try:
+            res = pulse_fn()
+            self._last_pulse_activate_t = now
+            self.log(f"pulse_activate ({reason}): {res}")
+            return res if isinstance(res, dict) else {"ok": bool(res)}
+        except Exception as exc:
+            self.log(f"pulse_activate err ({reason}): {exc}")
+            return None
 
     def _record_native_sync_meta(
         self, cap_input_gen: int, cap_cmd_seq: int, synced_sig: str | None = None
@@ -287,6 +310,13 @@ class FreefallGameClient:
             self.use_d3d9_capture = self.profile.capture.mode in ("d3d9", "auto") and bool(
                 (frida_status.get("hooks") or {}).get("presentBefore")
             )
+            if (
+                self.use_d3d9_capture
+                and int((frida_status.get("counts") or {}).get("presentCalls") or 0) == 0
+                and self._maybe_pulse_activate("initial_present_idle", cooldown_s=0.0) is not None
+            ):
+                time.sleep(0.15)
+                frida_status = self.frida_script.exports_sync.status()
         else:
             self.use_d3d9_capture = False
 
@@ -305,20 +335,34 @@ class FreefallGameClient:
         if mode == "d3d9":
             if self.frida_script is None:
                 raise RuntimeError("ERR_FFQA_D3D9_UNAVAILABLE: frida script not attached")
-            return capture_window_d3d9(
+            img, meta = capture_window_d3d9(
                 self.frida_script,
                 self.d3d_raw_path,
                 timeout_s=self.profile.capture.d3d9_timeout_s,
             )
+            self.d3d9_capture_degraded = False
+            self.d3d9_last_error = None
+            return img, meta
         if mode == "auto" and self.use_d3d9_capture and self.frida_script is not None:
             try:
-                return capture_window_d3d9(
+                img, meta = capture_window_d3d9(
                     self.frida_script,
                     self.d3d_raw_path,
                     timeout_s=self.profile.capture.d3d9_timeout_s,
                 )
+                self.d3d9_capture_degraded = False
+                self.d3d9_last_error = None
+                return img, meta
             except Exception as exc:
-                self.log(f"d3d9 capture fallback to PrintWindow: {type(exc).__name__}: {exc}")
+                self.d3d9_capture_degraded = True
+                self.d3d9_last_error = f"{type(exc).__name__}: {exc}"
+                self.log(f"d3d9 capture fallback to PrintWindow: {self.d3d9_last_error}")
+                # Nudge focus-paused legacy D3D9 loops without stealing OS foreground.
+                if (
+                    "ERR_FFQA_D3D9_CAPTURE_TIMEOUT" in self.d3d9_last_error
+                    and "inFlight=True" not in self.d3d9_last_error
+                ):
+                    self._maybe_pulse_activate("d3d9_timeout", cooldown_s=3.0)
         return capture_window_pw(self.hwnd, pw_flag=self.profile.capture.pw_flag)
 
     def save_snapshot(self, label: str) -> str | None:
@@ -593,8 +637,12 @@ class FreefallGameClient:
                         tmp.unlink(missing_ok=True)
                         raise
 
-                await asyncio.to_thread(_save_png_atomic, img, self.latest_native_path)
-                self._record_native_sync_meta(cap_input_gen, cap_cmd_seq, synced_sig=synced_sig)
+                src = str(meta.get("source") or "")
+                is_degraded_fallback = self.use_d3d9_capture and src != "d3d9_backbuffer"
+                if not is_degraded_fallback:
+                    await asyncio.to_thread(_save_png_atomic, img, self.latest_native_path)
+                    self._record_native_sync_meta(cap_input_gen, cap_cmd_seq, synced_sig=synced_sig)
+                    self.latest_native_source = src
                 frida_st = (
                     await asyncio.to_thread(self.frida_script.exports_sync.status)
                     if self.frida_script is not None
@@ -606,10 +654,13 @@ class FreefallGameClient:
                     state="streaming",
                     frame_seq=self.frame_seq,
                     latest_native_seq=self.latest_native_seq,
+                    latest_native_source=self.latest_native_source,
                     latest_native_input_gen=self.latest_native_input_gen,
                     latest_native_cmd_seq=self.latest_native_cmd_seq,
                     input_gen=self._input_gen,
                     latest_native_at=round(self.latest_native_at, 3),
+                    d3d9_capture_degraded=self.d3d9_capture_degraded,
+                    d3d9_last_error=self.d3d9_last_error,
                     last_capture=meta,
                     frida=frida_st,
                     watchdog={
@@ -637,7 +688,9 @@ class FreefallGameClient:
                         # Snapshot input generation before capture so pre-action frames cannot consume post-action syncs.
                         cap_input_gen = self._input_gen
                         cap_cmd_seq = self.cmd_seq
+                        prev_degraded = self.d3d9_capture_degraded
                         img, meta = await asyncio.to_thread(self._capture)
+                        degraded_changed = self.d3d9_capture_degraded != prev_degraded
                         self.latest_img = img
                         sig = await asyncio.to_thread(frame_signature, img)
                         jpeg = await asyncio.to_thread(
@@ -649,7 +702,7 @@ class FreefallGameClient:
                         if sig_changed:
                             self.last_frame_sig = sig
                             self.last_frame_change_t = ts
-                        unsynced_change = sig != self._last_synced_sig
+                        unsynced_change = (not self.d3d9_capture_degraded) and (sig != self._last_synced_sig)
                         await ws.send(HEADER.pack(1, ts, self.frame_seq) + jpeg)
                         await ws.send(
                             json.dumps(
@@ -661,7 +714,7 @@ class FreefallGameClient:
                                 }
                             )
                         )
-                        if self._should_sync_native(cap_input_gen, unsynced_change, ts):
+                        if degraded_changed or self._should_sync_native(cap_input_gen, unsynced_change, ts):
                             self._last_sync_t = ts
                             self._last_td_sync_t = ts
                             self._sync_td_now = False

@@ -804,3 +804,95 @@ def test_burst_capture_r2_freshness_guards(tmp_path: Path):
     assert m4["records"][0]["capture_source"] == "freefall_observe"
     assert m4["records"][0]["frame_seq"] is None
     assert m4["records"][0]["fresh"] is None
+
+
+def test_d3d9_degraded_save_roi_fails_closed_and_watchdog_reports_degraded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import time
+
+    _ensure_mcp_types_stub()
+    profile_path = tmp_path / "demo.toml"
+    profile_path.write_text("", encoding="utf-8")
+    scratch_dir = tmp_path / "scratch"
+    scratch_dir.mkdir()
+    status_path = scratch_dir / "demo_client_status.json"
+    native_path = scratch_dir / "demo_latest_native.png"
+    Image.new("RGB", (64, 64), (255, 255, 255)).save(native_path, format="PNG")
+
+    base = default_generic_profile()
+    profile = replace(
+        base,
+        target=replace(base.target, name="Demo", tool_prefix="demo", exe_name="Demo.exe"),
+        freefall=replace(base.freefall, scratch_dir=str(scratch_dir)),
+        capture=replace(base.capture, mode="auto"),
+        source_path=profile_path,
+    )
+
+    cap_req = {"pending": True, "inFlight": False, "seq": 24, "done": False, "ok": False, "error": None}
+
+    class _FakeProc:
+        pid = 5555
+
+        def __init__(self, *_a, **_kw) -> None:
+            status_path.write_text(
+                json.dumps(
+                    {
+                        "state": "streaming",
+                        "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                        "use_d3d9_capture": True,
+                        "d3d9_capture_degraded": True,
+                        "d3d9_last_error": "RuntimeError: ERR_FFQA_D3D9_CAPTURE_TIMEOUT: seq=24",
+                        "frame_seq": 30,
+                        "window": {"hwnd": 1234},
+                        "watchdog": {"frame_sig": "880a816e0f62", "same_frame_s": 2.0},
+                        "frida": {"counts": {"textDraw": 0}, "captureReq": cap_req},
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+        @staticmethod
+        def poll():
+            return None
+
+        @staticmethod
+        def terminate():
+            return None
+
+        @staticmethod
+        def kill():
+            return None
+
+        @staticmethod
+        def wait(timeout=None):
+            return 0
+
+    pids_calls = {"n": 0}
+
+    def _fake_pids(_exe: str):
+        pids_calls["n"] += 1
+        return [] if pids_calls["n"] == 1 else [4242]
+
+    monkeypatch.setattr(mcp_server, "list_pids_by_name", _fake_pids)
+    monkeypatch.setattr(mcp_server.subprocess, "Popen", _FakeProc)
+
+    server = _FakeMCP()
+    register_profile_tools(server, profile, _FakeBridge())
+    launch_res = server.tools["demo_launch_client"]("background")
+    assert launch_res["ok"] is True
+
+    # save_roi must fail closed instead of returning a fallback white image labeled d3d9_latest_native.
+    roi_res = server.tools["demo_save_roi"](0, 0, 64, 64, "deg")
+    roi_meta = json.loads(roi_res[0].text)
+    assert roi_meta["ok"] is False
+    assert roi_meta["error"] == "d3d9_capture_degraded"
+
+    wd = server.tools["demo_watchdog_check"]()
+    assert wd["health"] == "degraded"
+    assert wd["stalled"] is True
+    assert wd["stall_reason"] == "d3d9_capture_degraded"
+    assert wd["d3d9_capture_degraded"] is True
+    assert wd["capture_req"] == cap_req
+
+    server.tools["demo_stop_client"]()

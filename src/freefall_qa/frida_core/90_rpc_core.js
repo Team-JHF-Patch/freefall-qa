@@ -119,7 +119,15 @@ var _exports = {
             hooks: state.hooks,
             counts: state.counts,
             lastSetCursorPos: state.lastSetCursorPos,
-            recentPopups: state.recentPopups
+            recentPopups: state.recentPopups,
+            captureReq: {
+                pending: !!state.captureReq.pending,
+                inFlight: !!state.captureReq.inFlight,
+                seq: state.captureReq.seq,
+                done: !!state.captureReq.done,
+                ok: !!state.captureReq.ok,
+                error: state.captureReq.error
+            }
         };
         for (var i = 0; i < _adapters.length; i++) {
             if (typeof _adapters[i].getExtraStatus === 'function') {
@@ -358,6 +366,18 @@ var _exports = {
         state.captureReq.method = '';
         state.captureReq.pending = true;
         return { ok: true, busy: false, seq: state.captureReq.seq };
+    },
+    cancelFrameCapture: function (seq) {
+        var targetSeq = parseInt(seq || 0, 10);
+        if (state.captureReq.inFlight) {
+            return { ok: false, reason: 'in_flight', seq: state.captureReq.seq };
+        }
+        if (state.captureReq.pending && (!targetSeq || state.captureReq.seq === targetSeq)) {
+            state.captureReq.pending = false;
+            state.captureReq.error = 'cancelled_timeout';
+            return { ok: true, cleared: true, seq: state.captureReq.seq };
+        }
+        return { ok: true, cleared: false, seq: state.captureReq.seq };
     },
     pollFrameCapture: function () {
         return {

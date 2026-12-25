@@ -343,3 +343,109 @@ def test_crawler_exception_status_records_completion_and_counts(
     assert st["completion_status"] == "error"
     assert st["steps_requested"] == 3
     assert st["steps_captured"] == 0
+
+
+def test_client_d3d9_fallback_sets_degraded_and_recovers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    game_dir = tmp_path / "game"
+    game_dir.mkdir()
+    (game_dir / "App.exe").write_bytes(b"stub")
+    base = default_generic_profile()
+    profile = replace(
+        base,
+        target=replace(base.target, exe_name="App.exe", game_dir=str(game_dir)),
+        freefall=replace(base.freefall, scratch_dir=str(tmp_path / "scratch")),
+        capture=replace(base.capture, mode="auto"),
+        frida=replace(base.frida, enabled=True),
+    )
+    cli = client_mod.FreefallGameClient(profile, mode="background")
+    cli.hwnd = 1234
+    cli.use_d3d9_capture = True
+    cli.frida_script = object()
+
+    pw_img = Image.new("RGB", (64, 64), (255, 255, 255))
+    d3d_img = Image.new("RGB", (64, 64), (20, 80, 160))
+
+    monkeypatch.setattr(
+        client_mod,
+        "capture_window_d3d9",
+        lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("ERR_FFQA_D3D9_CAPTURE_TIMEOUT: seq=24")),
+    )
+    monkeypatch.setattr(client_mod, "capture_window_pw", lambda *_a, **_kw: (pw_img, {"source": "printwindow"}))
+    img_fb, meta_fb = cli._capture()
+    assert img_fb is pw_img
+    assert meta_fb["source"] == "printwindow"
+    assert cli.d3d9_capture_degraded is True
+    assert "ERR_FFQA_D3D9_CAPTURE_TIMEOUT" in (cli.d3d9_last_error or "")
+
+    monkeypatch.setattr(
+        client_mod,
+        "capture_window_d3d9",
+        lambda *_a, **_kw: (d3d_img, {"source": "d3d9_backbuffer"}),
+    )
+    img_ok, meta_ok = cli._capture()
+    assert img_ok is d3d_img
+    assert meta_ok["source"] == "d3d9_backbuffer"
+    assert cli.d3d9_capture_degraded is False
+    assert cli.d3d9_last_error is None
+
+
+def test_client_pulse_activate_on_d3d9_timeout_respects_cooldown_and_inflight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    game_dir = tmp_path / "game"
+    game_dir.mkdir()
+    (game_dir / "App.exe").write_bytes(b"stub")
+    base = default_generic_profile()
+    profile = replace(
+        base,
+        target=replace(base.target, exe_name="App.exe", game_dir=str(game_dir)),
+        freefall=replace(base.freefall, scratch_dir=str(tmp_path / "scratch")),
+        capture=replace(base.capture, mode="auto"),
+        frida=replace(base.frida, enabled=True),
+    )
+
+    pulses: list[str] = []
+
+    class _FakeExports:
+        @staticmethod
+        def pulse_activate():
+            pulses.append("pulse")
+            return {"ok": True}
+
+    class _FakeScript:
+        exports_sync = _FakeExports()
+
+    cli = client_mod.FreefallGameClient(profile, mode="background")
+    cli.hwnd = 1234
+    cli.use_d3d9_capture = True
+    cli.frida_script = _FakeScript()
+    monkeypatch.setattr(
+        client_mod,
+        "capture_window_pw",
+        lambda *_a, **_kw: (Image.new("RGB", (64, 64), (255, 255, 255)), {"source": "printwindow"}),
+    )
+
+    # inFlight=True timeout must NOT send pulse_activate.
+    monkeypatch.setattr(
+        client_mod,
+        "capture_window_d3d9",
+        lambda *_a, **_kw: (_ for _ in ()).throw(
+            RuntimeError("ERR_FFQA_D3D9_CAPTURE_TIMEOUT: seq=1 pending=False inFlight=True err=None")
+        ),
+    )
+    cli._capture()
+    assert pulses == []
+
+    # Idle pending=True timeout sends pulse_activate once; immediate repeat respects cooldown.
+    monkeypatch.setattr(
+        client_mod,
+        "capture_window_d3d9",
+        lambda *_a, **_kw: (_ for _ in ()).throw(
+            RuntimeError("ERR_FFQA_D3D9_CAPTURE_TIMEOUT: seq=2 pending=True inFlight=False err=None")
+        ),
+    )
+    cli._capture()
+    cli._capture()
+    assert pulses == ["pulse"]
