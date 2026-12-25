@@ -26,15 +26,81 @@ VALID_VLM_VERDICTS = ("PASS", "ISSUE", "SKIP", "PENDING")
 _BADGE_IDX_RE = re.compile(r"^\[?#?(\d+)\]?$")
 
 
-def _normalize_scene_idx(raw: object) -> int:
+def _parse_positive_idx(raw: object, error_code: str) -> int:
     text = str(raw).strip()
     m = _BADGE_IDX_RE.match(text)
     if m is None:
-        raise ValueError(f"ERR_FFQA_BAD_SUSPECT: invalid scene index {raw!r}")
+        raise ValueError(f"{error_code}: invalid scene index {raw!r}")
     idx = int(m.group(1))
     if idx <= 0:
-        raise ValueError(f"ERR_FFQA_BAD_SUSPECT: scene index must be positive, got {raw!r}")
+        raise ValueError(f"{error_code}: scene index must be positive, got {raw!r}")
     return idx
+
+
+def _normalize_scene_idx(raw: object) -> int:
+    return _parse_positive_idx(raw, "ERR_FFQA_BAD_SUSPECT")
+
+
+def parse_scene_selector(spec: str, *, max_span: int = 10000) -> set[int]:
+    """Parse a comma-separated scene index/range selector (e.g. '1-8', '[#01],03-04')."""
+    selected: set[int] = set()
+    limit = max(1, int(max_span))
+    for raw_part in str(spec or "").split(","):
+        part = raw_part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            bounds = part.split("-", 1)
+            lo = _parse_positive_idx(bounds[0], "ERR_FFQA_BAD_SCENE_RANGE")
+            hi = _parse_positive_idx(bounds[1], "ERR_FFQA_BAD_SCENE_RANGE")
+            if lo > hi:
+                raise ValueError(f"ERR_FFQA_BAD_SCENE_RANGE: start {lo} exceeds end {hi} in {part!r}")
+            span = hi - lo + 1
+            if span > limit:
+                raise ValueError(
+                    f"ERR_FFQA_BAD_SCENE_RANGE: selector span exceeds limit {limit} in {part!r}"
+                )
+            selected.update(range(lo, hi + 1))
+            if len(selected) > limit:
+                raise ValueError(f"ERR_FFQA_BAD_SCENE_RANGE: selector exceeds limit {limit}")
+        else:
+            selected.add(_parse_positive_idx(part, "ERR_FFQA_BAD_SCENE_RANGE"))
+            if len(selected) > limit:
+                raise ValueError(f"ERR_FFQA_BAD_SCENE_RANGE: selector exceeds limit {limit}")
+    if not selected:
+        raise ValueError(f"ERR_FFQA_BAD_SCENE_RANGE: empty scene selector {spec!r}")
+    return selected
+
+
+def _norm_sheet_path(raw: object) -> str:
+    return str(raw or "").strip().replace("\\", "/").lower()
+
+
+def _sheet_matches(rec_sheet: str, sheet_filter: str) -> bool:
+    target = str(rec_sheet or "").strip()
+    flt = str(sheet_filter or "").strip()
+    if not target or not flt:
+        return False
+    norm_target = _norm_sheet_path(target)
+    norm_flt = _norm_sheet_path(flt)
+    if "/" in flt or "\\" in flt:
+        # Explicit paths must match the full normalized path; never fall back to basename.
+        return norm_target == norm_flt
+    target_name = Path(target.replace("\\", "/")).name.lower()
+    flt_name = flt.lower()
+    if target_name == flt_name:
+        return True
+    num: int | None = None
+    if flt_name.isdigit():
+        num = int(flt_name)
+    else:
+        fm = re.fullmatch(r"sheet_?0*(\d+)(?:\.[^.]+)?", flt_name)
+        if fm is not None:
+            num = int(fm.group(1))
+    if num is not None:
+        m = re.search(r"sheet_?0*(\d+)\.[^.]+$", target_name)
+        return bool(m and int(m.group(1)) == num)
+    return False
 
 
 def atomic_write_text(path: Path, text: str, non_fatal: bool = False) -> bool:
@@ -285,8 +351,12 @@ def apply_vlm_verdicts(
     model: str,
     verdict: str,
     suspects_by_idx: dict[str, str] | None = None,
+    *,
+    scene_indices: set[int] | None = None,
+    sheet: str | None = None,
+    allow_multi_sheet_all: bool = False,
 ) -> dict:
-    """Update PENDING VLM verdicts for one run_id strictly validating verdict, run_id, and indices."""
+    """Update scoped PENDING VLM verdicts for one run_id strictly validating scope and indices."""
     ledger_path = ledger_dir / "qa_ledger.jsonl"
     if not ledger_path.is_file():
         raise FileNotFoundError(f"ERR_FFQA_LEDGER_MISSING: {ledger_path}")
@@ -301,6 +371,10 @@ def apply_vlm_verdicts(
     for k, v in (suspects_by_idx or {}).items():
         suspects[_normalize_scene_idx(k)] = str(v)
 
+    if sheet is not None and not str(sheet).strip():
+        raise ValueError("ERR_FFQA_BAD_SHEET_FILTER: empty sheet filter")
+    sheet_flt = str(sheet or "").strip()
+
     records: list[dict] = []
     for line in ledger_path.read_text(encoding="utf-8", errors="replace").splitlines():
         raw = line.strip()
@@ -308,23 +382,86 @@ def apply_vlm_verdicts(
             continue
         records.append(json.loads(raw))
 
-    pending_indices = {
-        int(rec.get("scene_idx"))
-        for rec in records
-        if rec.get("run_id") == run_id and rec.get("vlm_verdict") == "PENDING" and rec.get("scene_idx") is not None
-    }
-    if not pending_indices:
+    run_rows = [
+        rec for rec in records if rec.get("run_id") == run_id and rec.get("scene_idx") is not None
+    ]
+    pending_rows = [rec for rec in run_rows if rec.get("vlm_verdict") == "PENDING"]
+    if not pending_rows:
         raise ValueError(f"ERR_FFQA_VERDICT_TARGET_MISMATCH: no PENDING rows found for run_id='{run_id}'")
-    unmatched = sorted(set(suspects.keys()) - pending_indices)
-    if unmatched:
+
+    # Count sheets across the entire run so reviewing earlier sheets never drops the guard on the last one.
+    run_sheets = {
+        _norm_sheet_path(rec.get("sheet_path"))
+        for rec in run_rows
+        if str(rec.get("sheet_path") or "").strip()
+    }
+    has_unassigned_pending = any(not str(rec.get("sheet_path") or "").strip() for rec in pending_rows)
+    has_scope = scene_indices is not None or bool(sheet_flt)
+    if not has_scope:
+        if not allow_multi_sheet_all and (len(run_sheets) > 1 or has_unassigned_pending):
+            raise ValueError(
+                f"ERR_FFQA_VERDICT_SCOPE_REQUIRED: run_id='{run_id}' has {len(run_sheets)} sheet(s) "
+                f"(unassigned_pending={has_unassigned_pending}); pass --sheet, --scenes, or --all-pending"
+            )
+        target_rows = pending_rows
+    else:
+        target_rows = []
+        for rec in pending_rows:
+            idx_num = int(rec.get("scene_idx"))
+            if scene_indices is not None and idx_num not in scene_indices:
+                continue
+            if sheet_flt and not _sheet_matches(str(rec.get("sheet_path") or ""), sheet_flt):
+                continue
+            target_rows.append(rec)
+        if not target_rows:
+            raise ValueError(
+                f"ERR_FFQA_VERDICT_TARGET_MISMATCH: no PENDING rows match requested scope for run_id='{run_id}'"
+            )
+        if sheet_flt:
+            matched_sheets = {
+                _norm_sheet_path(rec.get("sheet_path"))
+                for rec in target_rows
+                if str(rec.get("sheet_path") or "").strip()
+            }
+            if len(matched_sheets) > 1:
+                raise ValueError(
+                    f"ERR_FFQA_VERDICT_SCOPE_AMBIGUOUS: sheet filter '{sheet_flt}' matched "
+                    f"{len(matched_sheets)} distinct sheets for run_id='{run_id}'"
+                )
+
+    target_indices: set[int] = set()
+    dup_indices: set[int] = set()
+    for rec in target_rows:
+        idx_num = int(rec.get("scene_idx"))
+        if idx_num in target_indices:
+            dup_indices.add(idx_num)
+        target_indices.add(idx_num)
+    if dup_indices:
         raise ValueError(
-            f"ERR_FFQA_VERDICT_TARGET_MISMATCH: suspect index(es) not pending for run_id='{run_id}': {unmatched}"
+            f"ERR_FFQA_VERDICT_DUPLICATE_SCENE: duplicate scene index(es) in target scope for "
+            f"run_id='{run_id}': {sorted(dup_indices)}"
         )
 
+    if scene_indices is not None:
+        missing = sorted(scene_indices - target_indices)
+        if missing:
+            raise ValueError(
+                f"ERR_FFQA_VERDICT_TARGET_MISMATCH: scene index(es) not in pending scope for "
+                f"run_id='{run_id}': {missing}"
+            )
+
+    unmatched = sorted(set(suspects.keys()) - target_indices)
+    if unmatched:
+        raise ValueError(
+            f"ERR_FFQA_VERDICT_TARGET_MISMATCH: suspect index(es) not in pending scope for "
+            f"run_id='{run_id}': {unmatched}"
+        )
+
+    target_row_ids = {id(rec) for rec in target_rows}
     updated = 0
     out_lines: list[str] = []
     for rec in records:
-        if rec.get("run_id") == run_id and rec.get("vlm_verdict") == "PENDING":
+        if id(rec) in target_row_ids:
             idx_num = int(rec.get("scene_idx"))
             if idx_num in suspects:
                 rec["vlm_verdict"] = "ISSUE"
@@ -336,6 +473,19 @@ def apply_vlm_verdicts(
             updated += 1
         out_lines.append(json.dumps(rec, ensure_ascii=False))
 
+    remaining_pending = sum(
+        1
+        for rec in records
+        if rec.get("run_id") == run_id and rec.get("vlm_verdict") == "PENDING" and rec.get("scene_idx") is not None
+    )
     atomic_write_text(ledger_path, "\n".join(out_lines) + ("\n" if out_lines else ""))
     coverage = write_coverage_summary(ledger_dir)
-    return {"ok": True, "run_id": run_id, "updated": updated, "coverage": coverage}
+    return {
+        "ok": True,
+        "run_id": run_id,
+        "updated": updated,
+        "reviewed_indices": sorted(target_indices),
+        "remaining_pending": remaining_pending,
+        "sheet_filter": sheet_flt or None,
+        "coverage": coverage,
+    }

@@ -87,6 +87,30 @@ def sanitized_child_env(
     return cleaned
 
 
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def _load_kernel32():
+    return _configure_kernel32(ctypes.WinDLL("kernel32", use_last_error=True))
+
+
+def _load_user32():
+    return _configure_user32(ctypes.WinDLL("user32", use_last_error=True))
+
+
+def _make_wnd_enum_proc():
+    return ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+
+
+def _set_last_error(code: int) -> None:
+    ctypes.set_last_error(code)
+
+
+def _get_last_error() -> int:
+    return int(ctypes.get_last_error())
+
+
 def _configure_kernel32(k32):
     k32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
     k32.OpenProcess.restype = wt.HANDLE
@@ -150,7 +174,7 @@ def _configure_user32(u32):
 def list_pids_by_name(exe_name: str) -> list[int]:
     """Return sorted PIDs matching basename of `exe_name` via tasklist."""
     name = Path(str(exe_name or "").strip()).name
-    if not name or os.name != "nt":
+    if not name or not _is_windows():
         return []
     pids: list[int] = []
     try:
@@ -180,10 +204,10 @@ def list_pids_by_name(exe_name: str) -> list[int]:
 
 def get_process_creation_time(pid: int) -> int | None:
     """Return the Windows FILETIME creation timestamp for `pid`, or None if unavailable."""
-    if os.name != "nt" or not pid or pid <= 0:
+    if not _is_windows() or not pid or pid <= 0:
         return None
     try:
-        k32 = _configure_kernel32(ctypes.WinDLL("kernel32", use_last_error=True))
+        k32 = _load_kernel32()
         h = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
         if not h:
             return None
@@ -210,7 +234,7 @@ def get_process_creation_time(pid: int) -> int | None:
 def kill_pids(pids: list[int]) -> list[int]:
     """Force-terminate explicitly owned PIDs via taskkill and return those attempted."""
     killed: list[int] = []
-    if os.name != "nt":
+    if not _is_windows():
         return killed
     for pid in pids:
         try:
@@ -230,7 +254,7 @@ def kill_pids(pids: list[int]) -> list[int]:
 
 def kill_owned_pids(owned: Mapping[int, int | None]) -> list[int]:
     """Terminate only tracked PIDs whose creation timestamp still matches to prevent PID-reuse kills."""
-    if os.name != "nt" or not owned:
+    if not _is_windows() or not owned:
         return []
     targets: list[int] = []
     for raw_pid, expected_ctime in owned.items():
@@ -246,11 +270,11 @@ def kill_owned_pids(owned: Mapping[int, int | None]) -> list[int]:
 
 
 def is_pid_alive(pid: int | None, hwnd: int | None = None) -> bool:
-    if os.name != "nt":
+    if not _is_windows():
         return False
     if pid is not None and pid > 0:
         try:
-            k32 = _configure_kernel32(ctypes.WinDLL("kernel32", use_last_error=True))
+            k32 = _load_kernel32()
             h = k32.OpenProcess(PROCESS_SYNCHRONIZE, False, int(pid))
             if h:
                 try:
@@ -262,7 +286,7 @@ def is_pid_alive(pid: int | None, hwnd: int | None = None) -> bool:
             pass
     if hwnd:
         try:
-            u32 = _configure_user32(ctypes.WinDLL("user32", use_last_error=True))
+            u32 = _load_user32()
             return bool(u32.IsWindow(wt.HWND(hwnd)))
         except Exception:
             pass
@@ -275,11 +299,11 @@ def find_target_window(
     min_height: int = 240,
 ) -> dict | None:
     """Find the largest visible top-level window belonging to `target_pids`."""
-    if os.name != "nt" or not target_pids:
+    if not _is_windows() or not target_pids:
         return None
     found: list[dict] = []
-    u32 = _configure_user32(ctypes.WinDLL("user32", use_last_error=True))
-    wnd_enum_proc = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    u32 = _load_user32()
+    wnd_enum_proc = _make_wnd_enum_proc()
 
     def enum_cb(hwnd, _):
         try:
@@ -317,9 +341,9 @@ def find_target_window(
     cb = wnd_enum_proc(enum_cb)
     u32.EnumWindows.argtypes = [wnd_enum_proc, wt.LPARAM]
     u32.EnumWindows.restype = wt.BOOL
-    ctypes.set_last_error(0)
+    _set_last_error(0)
     ok = u32.EnumWindows(cb, 0)
-    err = ctypes.get_last_error()
+    err = _get_last_error()
     # Empty/isolated desktops return FALSE with last_error=0; treat only non-zero Win32 error as fatal.
     if not ok and err != 0:
         raise RuntimeError(f"ERR_FFQA_ENUMWINDOWS: err={err}")
@@ -330,9 +354,9 @@ def find_target_window(
 
 
 def send_window_to_bottom(hwnd: int) -> None:
-    if os.name != "nt":
+    if not _is_windows():
         return
-    u32 = _configure_user32(ctypes.WinDLL("user32", use_last_error=True))
+    u32 = _load_user32()
     u32.SetWindowPos(
         wt.HWND(hwnd),
         wt.HWND(HWND_BOTTOM),
@@ -345,9 +369,9 @@ def send_window_to_bottom(hwnd: int) -> None:
 
 
 def post_window_close(hwnd: int) -> None:
-    if os.name != "nt":
+    if not _is_windows():
         return
-    u32 = _configure_user32(ctypes.WinDLL("user32", use_last_error=True))
+    u32 = _load_user32()
     u32.PostMessageA(wt.HWND(hwnd), WM_CLOSE, 0, 0)
 
 
@@ -392,9 +416,9 @@ def post_mouse_move(
     logical_size: tuple[int, int] | None = None,
 ) -> dict:
     """Fallback mouse move via Win32 PostMessageA when Frida is disabled."""
-    if os.name != "nt" or not hwnd:
+    if not _is_windows() or not hwnd:
         return {"ok": False, "error": "ERR_FFQA_WIN32_UNAVAILABLE"}
-    u32 = _configure_user32(ctypes.WinDLL("user32", use_last_error=True))
+    u32 = _load_user32()
     target_hwnd, px, py = _scale_and_target_child(u32, int(hwnd), int(x), int(y), logical_size)
     lparam = (((py & 0xFFFF) << 16) | (px & 0xFFFF)) & 0xFFFFFFFF
     ok = bool(u32.PostMessageA(wt.HWND(target_hwnd), WM_MOUSEMOVE, 0, lparam))
@@ -410,14 +434,14 @@ def post_mouse_click(
     logical_size: tuple[int, int] | None = None,
 ) -> dict:
     """Fallback mouse click via Win32 PostMessageA when Frida is disabled."""
-    if os.name != "nt" or not hwnd:
+    if not _is_windows() or not hwnd:
         return {"ok": False, "error": "ERR_FFQA_WIN32_UNAVAILABLE"}
     is_right = str(button or "left").lower() == "right"
     down_msg = WM_RBUTTONDOWN if is_right else WM_LBUTTONDOWN
     up_msg = WM_RBUTTONUP if is_right else WM_LBUTTONUP
     wparam = MK_RBUTTON if is_right else MK_LBUTTON
     hold = max(15, min(500, int(hold_ms))) / 1000.0
-    u32 = _configure_user32(ctypes.WinDLL("user32", use_last_error=True))
+    u32 = _load_user32()
     target_hwnd, px, py = _scale_and_target_child(u32, int(hwnd), int(x), int(y), logical_size)
     lparam = (((py & 0xFFFF) << 16) | (px & 0xFFFF)) & 0xFFFFFFFF
     u32.PostMessageA(wt.HWND(target_hwnd), WM_MOUSEMOVE, 0, lparam)
@@ -436,7 +460,7 @@ def post_mouse_click(
 
 def post_key_press(hwnd: int, vk: int | Sequence[int], hold_ms: int = 120) -> dict:
     """Fallback key press (single VK or modifier combo) via Win32 PostMessageA."""
-    if os.name != "nt" or not hwnd:
+    if not _is_windows() or not hwnd:
         return {"ok": False, "error": "ERR_FFQA_WIN32_UNAVAILABLE"}
     raw_vks = [int(v) & 0xFF for v in vk] if isinstance(vk, Sequence) and not isinstance(vk, (str, bytes)) else [int(vk) & 0xFF]
     if not raw_vks:
@@ -451,7 +475,7 @@ def post_key_press(hwnd: int, vk: int | Sequence[int], hold_ms: int = 120) -> di
             mains.append(code)
     ordered = mods + mains
     hold = max(30, min(1000, int(hold_ms))) / 1000.0
-    u32 = _configure_user32(ctypes.WinDLL("user32", use_last_error=True))
+    u32 = _load_user32()
     ok = True
     for code in ordered:
         if not u32.PostMessageA(wt.HWND(hwnd), WM_KEYDOWN, code, 1):
@@ -465,11 +489,11 @@ def post_key_press(hwnd: int, vk: int | Sequence[int], hold_ms: int = 120) -> di
 
 def record_desktop_context(out_path: Path) -> dict | None:
     """Persist non-secret Win32 window-station and desktop diagnostic info."""
-    if os.name != "nt":
+    if not _is_windows():
         return None
     try:
-        u32 = _configure_user32(ctypes.WinDLL("user32", use_last_error=True))
-        k32 = _configure_kernel32(ctypes.WinDLL("kernel32", use_last_error=True))
+        u32 = _load_user32()
+        k32 = _load_kernel32()
 
         def obj_name(handle: int | None) -> str | None:
             if not handle:

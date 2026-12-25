@@ -418,10 +418,20 @@ class LinearCrawler(BaseCrawler):
                     sheet_by_idx[s_idx] = sheet["path"]
             update_ledger_sheet_paths(self.ledger_dir, self.run_id, sheet_by_idx)
             coverage = write_coverage_summary(self.ledger_dir)
+            if not run_ok:
+                completion_status = "partial_error"
+            elif stopped_reason == "screen_unchanged":
+                completion_status = "stopped_unchanged"
+            elif len(scene_items) < self.steps:
+                completion_status = "partial"
+            else:
+                completion_status = "completed"
             result = {
                 "ok": run_ok,
                 "run_id": self.run_id,
+                "steps_requested": self.steps,
                 "steps_captured": len(scene_items),
+                "completion_status": completion_status,
                 "new_scenes": new_scenes,
                 "lint_total": lint_total,
                 "stopped_reason": stopped_reason,
@@ -431,7 +441,13 @@ class LinearCrawler(BaseCrawler):
             self.write_status(state="done" if run_ok else "partial_error", **result)
             return result
         except Exception as exc:
-            self.write_status(state="error", error=f"{type(exc).__name__}: {exc}")
+            self.write_status(
+                state="error",
+                steps_requested=self.steps,
+                steps_captured=len(scene_items),
+                completion_status="error",
+                error=f"{type(exc).__name__}: {exc}",
+            )
             raise
         finally:
             self.cleanup()

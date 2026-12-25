@@ -100,6 +100,13 @@ class FreefallGameClient:
         self._last_sync_t = 0.0
         self._last_td_sync_t = 0.0
         self._sync_td_now = False
+        self._input_gen = 0
+        self._synced_input_gen = 0
+        self._last_synced_sig: str | None = None
+        self.latest_native_seq = 0
+        self.latest_native_input_gen = 0
+        self.latest_native_cmd_seq = 0
+        self.latest_native_at = 0.0
         now_m = time.monotonic()
         self.last_frame_sig: str | None = None
         self.last_frame_change_t: float = now_m
@@ -119,6 +126,25 @@ class FreefallGameClient:
         print(line, flush=True)
         with self.log_file.open("a", encoding="utf-8", errors="replace") as fh:
             fh.write(line + "\n")
+
+    def _should_sync_native(self, cap_input_gen: int, sig_changed: bool, ts: float) -> bool:
+        need_input_sync = cap_input_gen > self._synced_input_gen
+        if self.frame_seq == 1 or need_input_sync:
+            return True
+        if sig_changed and (ts - self._last_sync_t) >= 0.25:
+            return True
+        return (ts - self._last_sync_t) >= 1.5
+
+    def _record_native_sync_meta(
+        self, cap_input_gen: int, cap_cmd_seq: int, synced_sig: str | None = None
+    ) -> None:
+        self.latest_native_seq = self.frame_seq
+        self.latest_native_input_gen = max(self.latest_native_input_gen, cap_input_gen)
+        self.latest_native_cmd_seq = max(self.latest_native_cmd_seq, cap_cmd_seq)
+        self._synced_input_gen = max(self._synced_input_gen, cap_input_gen)
+        if synced_sig is not None:
+            self._last_synced_sig = synced_sig
+        self.latest_native_at = time.time()
 
     def write_status(self, **updates) -> None:
         self.status.update(updates)
@@ -459,7 +485,8 @@ class FreefallGameClient:
             ok = False
             error = f"{type(exc).__name__}: {exc}"
 
-        if ok and mode != "dry-run" and parsed.kind in ("click", "double", "press"):
+        if ok and mode != "dry-run" and parsed.kind in ("click", "double", "move", "press"):
+            self._input_gen += 1
             self._sync_td_now = True
             asyncio.get_running_loop().call_later(0.08, self.frame_trigger.set)
         after_path = (
@@ -547,7 +574,9 @@ class FreefallGameClient:
                 frida_st = await asyncio.to_thread(self.frida_script.exports_sync.status)
                 await asyncio.to_thread(self._write_textdraw_file, frida_st)
 
-            async def sync_telemetry_and_native(img, meta: dict) -> None:
+            async def sync_telemetry_and_native(
+                img, meta: dict, cap_input_gen: int, cap_cmd_seq: int, synced_sig: str
+            ) -> None:
                 def _save_png_atomic(target_img, out_path: Path) -> None:
                     tmp = out_path.with_name(f".{out_path.name}.tmp.{os.getpid()}.png")
                     try:
@@ -565,6 +594,7 @@ class FreefallGameClient:
                         raise
 
                 await asyncio.to_thread(_save_png_atomic, img, self.latest_native_path)
+                self._record_native_sync_meta(cap_input_gen, cap_cmd_seq, synced_sig=synced_sig)
                 frida_st = (
                     await asyncio.to_thread(self.frida_script.exports_sync.status)
                     if self.frida_script is not None
@@ -575,6 +605,11 @@ class FreefallGameClient:
                 self.write_status(
                     state="streaming",
                     frame_seq=self.frame_seq,
+                    latest_native_seq=self.latest_native_seq,
+                    latest_native_input_gen=self.latest_native_input_gen,
+                    latest_native_cmd_seq=self.latest_native_cmd_seq,
+                    input_gen=self._input_gen,
+                    latest_native_at=round(self.latest_native_at, 3),
                     last_capture=meta,
                     frida=frida_st,
                     watchdog={
@@ -596,7 +631,12 @@ class FreefallGameClient:
                             pass
                         break
                     t0 = time.monotonic()
+                    # Clear before capture so an input trigger firing mid-frame is not dropped.
+                    self.frame_trigger.clear()
                     try:
+                        # Snapshot input generation before capture so pre-action frames cannot consume post-action syncs.
+                        cap_input_gen = self._input_gen
+                        cap_cmd_seq = self.cmd_seq
                         img, meta = await asyncio.to_thread(self._capture)
                         self.latest_img = img
                         sig = await asyncio.to_thread(frame_signature, img)
@@ -605,9 +645,11 @@ class FreefallGameClient:
                         )
                         self.frame_seq += 1
                         ts = time.monotonic()
-                        if sig != self.last_frame_sig:
+                        sig_changed = sig != self.last_frame_sig
+                        if sig_changed:
                             self.last_frame_sig = sig
                             self.last_frame_change_t = ts
+                        unsynced_change = sig != self._last_synced_sig
                         await ws.send(HEADER.pack(1, ts, self.frame_seq) + jpeg)
                         await ws.send(
                             json.dumps(
@@ -619,11 +661,11 @@ class FreefallGameClient:
                                 }
                             )
                         )
-                        if self.frame_seq == 1 or (ts - self._last_sync_t) >= 1.5:
+                        if self._should_sync_native(cap_input_gen, unsynced_change, ts):
                             self._last_sync_t = ts
                             self._last_td_sync_t = ts
                             self._sync_td_now = False
-                            await sync_telemetry_and_native(img, meta)
+                            await sync_telemetry_and_native(img, meta, cap_input_gen, cap_cmd_seq, sig)
                         elif self._sync_td_now or (ts - self._last_td_sync_t) >= 0.35:
                             self._sync_td_now = False
                             self._last_td_sync_t = ts
@@ -631,8 +673,11 @@ class FreefallGameClient:
                     except Exception as exc:
                         self.log(f"frame stream error: {type(exc).__name__}: {exc}")
                     elapsed = time.monotonic() - t0
-                    self.frame_trigger.clear()
-                    wait_s = max(0.02, interval - elapsed)
+                    wait_s = (
+                        0.02
+                        if self._input_gen > self._synced_input_gen
+                        else max(0.02, interval - elapsed)
+                    )
                     stop_task = asyncio.create_task(self.stop_event.wait())
                     trig_task = asyncio.create_task(self.frame_trigger.wait())
                     _done, pending = await asyncio.wait(

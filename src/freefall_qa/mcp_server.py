@@ -29,6 +29,7 @@ from .capture import (
     image_stats,
     save_roi_png,
 )
+from .keys import parse_command
 from .ledger import append_finding, read_findings_summary
 from .linter import lint_texts
 from .profile import TargetProfile
@@ -674,6 +675,10 @@ def register_profile_tools(
             meta["ok"] = True
             meta["source"] = source
             meta["session_id"] = st.get("session_id") if isinstance(st, dict) else None
+            if source in ("d3d9_latest_native", "session_latest_native") and isinstance(st, dict):
+                meta["latest_native_seq"] = st.get("latest_native_seq")
+                meta["latest_native_at"] = st.get("latest_native_at")
+                meta["latest_native_input_gen"] = st.get("latest_native_input_gen")
             buf = BytesIO()
             with Image.open(out_path) as cropped:
                 cropped.save(buf, format="PNG")
@@ -800,6 +805,7 @@ def register_profile_tools(
         complete_typing: bool = True,
         skip_flash: bool = True,
         label: str = "burst",
+        overwrite: bool = False,
     ):
         """Rapidly advance and capture frames into a numbered contact sheet with text linting."""
         from mcp.types import ImageContent, TextContent
@@ -816,6 +822,26 @@ def register_profile_tools(
         settle_s = max(200, min(5000, int(settle_max_ms))) / 1000.0
         min_wait_s = max(80, min(2000, int(min_wait_ms))) / 1000.0
         safe_label = re.sub(r"[^a-zA-Z0-9_-]+", "_", (label or "burst")).strip("_")[:32] or "burst"
+        if overwrite:
+            burst_id = f"{time.strftime('%Y%m%dT%H%M%S')}_{uuid.uuid4().hex[:6]}"
+            run_tag = safe_label
+        else:
+            burst_id = ""
+            run_tag = ""
+            for _ in range(8):
+                cand_id = f"{time.strftime('%Y%m%dT%H%M%S')}_{uuid.uuid4().hex[:6]}"
+                cand_tag = f"{safe_label}_{cand_id}"
+                if not any(scratch.glob(f"{prefix}_burst_{cand_tag}_*.png")):
+                    burst_id = cand_id
+                    run_tag = cand_tag
+                    break
+            if not burst_id:
+                return [
+                    TextContent(
+                        type="text",
+                        text=json.dumps({"ok": False, "error": "ERR_FFQA_BURST_ID_COLLISION"}),
+                    )
+                ]
 
         st = _read_status_dict()
         hwnd = (
@@ -831,33 +857,126 @@ def register_profile_tools(
                 )
             ]
 
-        async def _capture_step() -> Image.Image:
-            img_s, src_s = await asyncio.to_thread(_capture_sync_with_fallback, hwnd, st)
+        def _read_sync_markers(status_obj: dict | None) -> tuple[int | None, int | None, int | None, bool]:
+            if not isinstance(status_obj, dict) or "parse_error" in status_obj:
+                return None, None, None, False
+            parsed: list[int | None] = []
+            status_ok = True
+            for key in ("latest_native_seq", "latest_native_input_gen", "input_gen"):
+                raw = status_obj.get(key)
+                if raw is None:
+                    parsed.append(None)
+                    continue
+                try:
+                    parsed.append(int(raw))
+                except (TypeError, ValueError):
+                    parsed.append(None)
+                    status_ok = False
+            return parsed[0], parsed[1], parsed[2], status_ok
+
+        async def _capture_step(
+            min_seq: int | None = None,
+            min_gen: int | None = None,
+            wait_budget_s: float = 0.0,
+        ) -> tuple[Image.Image, int | None, str, bool | None]:
+            st_now = _read_status_dict()
+            cur_seq, cur_gen, _, status_ok = _read_sync_markers(st_now)
+            use_d3d9_now = profile.capture.mode == "d3d9" or bool(
+                isinstance(st_now, dict) and st_now.get("use_d3d9_capture")
+            )
+            fresh: bool | None = None
+            if (
+                (min_seq is not None or min_gen is not None)
+                and use_d3d9_now
+                and capture_fn is None
+                and _session_is_alive()
+            ):
+                # Once baseline markers are established, missing/corrupt markers must never downgrade to seq-only or legacy.
+                def _is_fresh(s_val: int | None, g_val: int | None) -> bool:
+                    if min_gen is not None:
+                        if g_val is None or g_val <= min_gen:
+                            return False
+                        if min_seq is not None and (s_val is None or s_val <= min_seq):
+                            return False
+                        return True
+                    if min_seq is not None:
+                        return s_val is not None and s_val > min_seq
+                    return False
+
+                if status_ok and _is_fresh(cur_seq, cur_gen):
+                    fresh = True
+                elif wait_budget_s > 0.0:
+                    seq_deadline = time.monotonic() + wait_budget_s
+                    while time.monotonic() < seq_deadline:
+                        await asyncio.sleep(0.035)
+                        st_now = _read_status_dict()
+                        cur_seq, cur_gen, _, status_ok = _read_sync_markers(st_now)
+                        if status_ok and _is_fresh(cur_seq, cur_gen):
+                            fresh = True
+                            break
+                    if fresh is None:
+                        fresh = False
+                else:
+                    fresh = False
+            hwnd_now = (
+                st_now.get("window", {}).get("hwnd")
+                if isinstance(st_now, dict) and isinstance(st_now.get("window"), dict)
+                else hwnd
+            )
+            img_s, src_s = await asyncio.to_thread(_capture_sync_with_fallback, hwnd_now, st_now)
+            cap_seq = cur_seq if src_s in ("d3d9_latest_native", "session_latest_native") else None
             if img_s is not None and src_s != "live_capture_blank":
-                return img_s
+                return img_s, cap_seq, src_s, fresh
             obs = await bridge.call("observe")
             jpeg_b64 = obs.get("jpeg") if isinstance(obs, dict) else None
             if jpeg_b64:
                 with Image.open(BytesIO(base64.b64decode(jpeg_b64))) as obs_im:
-                    return obs_im.convert("RGB")
+                    return obs_im.convert("RGB"), None, "freefall_observe", None
             if img_s is not None:
-                return img_s
+                return img_s, cap_seq, src_s, fresh
             raise RuntimeError(src_s)
 
         t_start = time.monotonic()
         prev_td_t = 0
+        pending_min_seq: int | None = None
+        pending_min_gen: int | None = None
+        verified_step_fresh: bool | None = None
+        init_seq, init_gen, init_ig, init_ok = _read_sync_markers(st)
+        init_cands = [v for v in (init_gen, init_ig) if v is not None]
+        last_good_seq = init_seq if init_ok else None
+        last_good_gen = max(init_cands) if (init_ok and init_cands) else None
         paths: list[Path] = []
         records: list[dict] = []
         total_lint_hits = 0
         typing_completes = 0
         flashes_skipped = 0
+        stale_captures = 0
         stopped_reason = "completed"
         had_error = False
         adv = (advance_cmd or "").strip()
 
+        def _snapshot_markers() -> tuple[int | None, int | None]:
+            nonlocal last_good_seq, last_good_gen
+            s_val, g_val, ig_val, ok_val = _read_sync_markers(_read_status_dict())
+            gen_candidates = [v for v in (g_val, ig_val) if v is not None]
+            eff_gen = max(gen_candidates) if gen_candidates else None
+            if ok_val:
+                if s_val is not None:
+                    last_good_seq = s_val
+                if eff_gen is not None:
+                    last_good_gen = eff_gen
+            return (
+                s_val if s_val is not None else last_good_seq,
+                eff_gen if eff_gen is not None else last_good_gen,
+            )
+
         for idx in range(1, n_steps + 1):
             try:
-                img = await _capture_step()
+                img, cap_seq, cap_src, cap_fresh = await _capture_step(
+                    min_seq=pending_min_seq,
+                    min_gen=pending_min_gen,
+                    wait_budget_s=min(settle_s, 1.0),
+                )
             except Exception as exc:
                 stopped_reason = f"capture_error:{type(exc).__name__}"
                 had_error = True
@@ -870,11 +989,44 @@ def register_profile_tools(
                     flashes_skipped += 1
                     await asyncio.sleep(0.28)
                     try:
-                        img = await _capture_step()
+                        ref_budget = (
+                            min(0.25, settle_s)
+                            if (pending_min_seq is not None or pending_min_gen is not None)
+                            else 0.0
+                        )
+                        img, cap_seq, cap_src, re_fresh = await _capture_step(
+                            min_seq=pending_min_seq,
+                            min_gen=pending_min_gen,
+                            wait_budget_s=ref_budget,
+                        )
+                        if cap_src not in ("d3d9_latest_native", "session_latest_native"):
+                            cap_fresh = None
+                        elif re_fresh is not None:
+                            cap_fresh = re_fresh
                     except Exception:
                         break
+            if cap_src not in ("d3d9_latest_native", "session_latest_native"):
+                cap_fresh = None
+            if cap_fresh is True:
+                pending_min_seq = None
+                pending_min_gen = None
+                verified_step_fresh = None
+            elif cap_fresh is False:
+                stale_captures += 1
+                verified_step_fresh = None
+            elif cap_fresh is None:
+                pending_min_seq = None
+                pending_min_gen = None
+                if (
+                    cap_src in ("d3d9_latest_native", "session_latest_native")
+                    and verified_step_fresh is not None
+                ):
+                    cap_fresh = verified_step_fresh
+                verified_step_fresh = None
+            if cap_seq is not None:
+                last_good_seq = cap_seq
             sig = await asyncio.to_thread(frame_signature, img)
-            step_path = scratch / f"{prefix}_burst_{safe_label}_{idx:02d}.png"
+            step_path = scratch / f"{prefix}_burst_{run_tag}_{idx:02d}.png"
             await asyncio.to_thread(
                 save_roi_png,
                 img,
@@ -906,6 +1058,9 @@ def register_profile_tools(
                     "idx": idx,
                     "t_rel_s": round(time.monotonic() - t_start, 2),
                     "frame_sig": sig,
+                    "frame_seq": cap_seq,
+                    "capture_source": cap_src,
+                    "fresh": cap_fresh,
                     "roi_path": str(step_path),
                     "new_texts": new_texts,
                     "lint_flags": lint_flags,
@@ -913,6 +1068,7 @@ def register_profile_tools(
             )
 
             if idx < n_steps and adv:
+                pre_act_seq, pre_act_gen = _snapshot_markers()
                 try:
                     act_resp = await bridge.call("act", lines=[adv])
                 except Exception as exc:
@@ -925,29 +1081,78 @@ def register_profile_tools(
                     had_error = True
                     break
 
+                try:
+                    adv_kind = parse_command(adv).kind
+                except Exception:
+                    adv_kind = ""
+                adv_expects_input_gen = adv_kind in ("click", "double", "move", "press")
+                st_mode = str((_read_status_dict() or {}).get("mode") or "")
+                pending_min_seq = pre_act_seq
+                pending_min_gen = (
+                    pre_act_gen if (adv_expects_input_gen and st_mode != "dry-run") else None
+                )
                 changed = False
+                last_probe_fresh: bool | None = None
                 if complete_typing and adv.lower().startswith("click"):
                     await asyncio.sleep(0.12)
                     try:
-                        img_a = await _capture_step()
-                        sig_a = await asyncio.to_thread(frame_signature, img_a)
-                        await asyncio.sleep(0.10)
-                        img_b = await _capture_step()
-                        sig_b = await asyncio.to_thread(frame_signature, img_b)
-                        if sig_a != sig_b:
-                            act_resp2 = await bridge.call("act", lines=[adv])
-                            act_err2 = _act_response_error(act_resp2)
-                            if act_err2:
-                                stopped_reason = f"act_denied:{act_err2}"
-                                had_error = True
-                                break
-                            typing_completes += 1
-                            await asyncio.sleep(0.14)
-                            img_c = await _capture_step()
-                            sig_c = await asyncio.to_thread(frame_signature, img_c)
-                            changed = sig_c != sig
+                        img_a, seq_a, _, fresh_a = await _capture_step(
+                            min_seq=pending_min_seq,
+                            min_gen=pending_min_gen,
+                            wait_budget_s=min(settle_s, 1.0),
+                        )
+                        last_probe_fresh = fresh_a
+                        if fresh_a is True:
+                            pending_min_seq = None
+                            pending_min_gen = None
+                            verified_step_fresh = True
+                        if fresh_a is False:
+                            # Do not risk a double-click based on a pre-action frame.
+                            changed = False
                         else:
-                            changed = sig_b != sig
+                            sig_a = await asyncio.to_thread(frame_signature, img_a)
+                            await asyncio.sleep(0.10)
+                            img_b, _, _, fresh_b = await _capture_step(
+                                min_seq=seq_a,
+                                wait_budget_s=min(0.3, settle_s) if seq_a is not None else 0.0,
+                            )
+                            if fresh_b is False:
+                                # Never send a second click when the comparison frame timed out stale.
+                                last_probe_fresh = False
+                                changed = sig_a != sig
+                            else:
+                                sig_b = await asyncio.to_thread(frame_signature, img_b)
+                                if sig_a != sig_b:
+                                    pre_act_seq2, pre_act_gen2 = _snapshot_markers()
+                                    act_resp2 = await bridge.call("act", lines=[adv])
+                                    act_err2 = _act_response_error(act_resp2)
+                                    if act_err2:
+                                        stopped_reason = f"act_denied:{act_err2}"
+                                        had_error = True
+                                        break
+                                    typing_completes += 1
+                                    pending_min_seq = pre_act_seq2
+                                    pending_min_gen = (
+                                        pre_act_gen2
+                                        if (adv_expects_input_gen and st_mode != "dry-run")
+                                        else None
+                                    )
+                                    verified_step_fresh = None
+                                    await asyncio.sleep(0.14)
+                                    img_c, _, _, fresh_c = await _capture_step(
+                                        min_seq=pending_min_seq,
+                                        min_gen=pending_min_gen,
+                                        wait_budget_s=min(settle_s, 1.0),
+                                    )
+                                    last_probe_fresh = fresh_c
+                                    if fresh_c is True:
+                                        pending_min_seq = None
+                                        pending_min_gen = None
+                                        verified_step_fresh = True
+                                    sig_c = await asyncio.to_thread(frame_signature, img_c)
+                                    changed = sig_c != sig if fresh_c is not False else False
+                                else:
+                                    changed = sig_b != sig
                     except Exception as exc:
                         stopped_reason = f"act_error:{type(exc).__name__}:{exc}"
                         had_error = True
@@ -958,17 +1163,30 @@ def register_profile_tools(
                     deadline = time.monotonic() + max(0.05, settle_s - min_wait_s)
                     while time.monotonic() < deadline:
                         try:
-                            probe_img = await _capture_step()
-                            probe_sig = await asyncio.to_thread(frame_signature, probe_img)
-                            if probe_sig != sig:
-                                changed = True
-                                await asyncio.sleep(0.12)
-                                break
+                            rem = max(0.0, min(settle_s, 1.0, deadline - time.monotonic()))
+                            probe_img, _, _, probe_fresh = await _capture_step(
+                                min_seq=pending_min_seq,
+                                min_gen=pending_min_gen,
+                                wait_budget_s=rem,
+                            )
+                            last_probe_fresh = probe_fresh
+                            if probe_fresh is True:
+                                pending_min_seq = None
+                                pending_min_gen = None
+                                verified_step_fresh = True
+                            if probe_fresh is not False:
+                                probe_sig = await asyncio.to_thread(frame_signature, probe_img)
+                                if probe_sig != sig:
+                                    changed = True
+                                    await asyncio.sleep(0.12)
+                                    break
                         except Exception:
                             break
                         await asyncio.sleep(0.05)
                 if not changed and stop_on_unchanged:
-                    stopped_reason = "screen_unchanged"
+                    stopped_reason = (
+                        "native_frame_stale" if last_probe_fresh is False else "screen_unchanged"
+                    )
                     break
 
         if not paths:
@@ -980,20 +1198,33 @@ def register_profile_tools(
             ]
 
         elapsed_s = round(time.monotonic() - t_start, 2)
-        sheet_path = scratch / f"{prefix}_burst_{safe_label}_sheet.png"
+        sheet_path = scratch / f"{prefix}_burst_{run_tag}_sheet.png"
         sheet_meta = await asyncio.to_thread(build_contact_sheet, paths, sheet_path, 2, 400)
         buf = BytesIO()
         with Image.open(sheet_path) as opened:
             opened.save(buf, format="PNG")
         b64_sheet = base64.b64encode(buf.getvalue()).decode("ascii")
+        if had_error:
+            completion_status = "partial_error"
+        elif stopped_reason == "native_frame_stale":
+            completion_status = "native_frame_stale"
+        elif stopped_reason == "screen_unchanged":
+            completion_status = "stopped_unchanged"
+        elif len(records) < n_steps:
+            completion_status = "partial"
+        else:
+            completion_status = "completed"
         summary = {
             "ok": not had_error,
             "status": "partial" if had_error else "completed",
+            "completion_status": completion_status,
+            "burst_id": burst_id,
             "steps_requested": n_steps,
             "steps_captured": len(records),
             "elapsed_s": elapsed_s,
             "sec_per_step": round(elapsed_s / max(1, len(records)), 2),
             "stopped_reason": stopped_reason,
+            "stale_captures": stale_captures,
             "sheet_path": sheet_meta["path"],
             "sheet_size": sheet_meta["size"],
             "total_lint_hits": total_lint_hits,

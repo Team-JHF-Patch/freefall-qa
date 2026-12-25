@@ -56,6 +56,14 @@ def main(argv: list[str] | None = None) -> int:
     p_av.add_argument("--run-id", required=True)
     p_av.add_argument("--model", required=True)
     p_av.add_argument("--verdict", required=True)
+    p_av.add_argument("--scenes", default=None, help="Scene index selector (e.g. 1-8 or 1,3,5-7)")
+    p_av.add_argument("--sheet", default=None, help="Filter pending rows by contact sheet name or number")
+    p_av.add_argument(
+        "--all-pending",
+        action="store_true",
+        default=False,
+        help="Explicitly allow updating all pending rows across multiple sheets",
+    )
     p_av.add_argument("--suspect", action="append", default=[], help="idx=note")
 
     p_inst = sub.add_parser("install-skill", help="Install bundled skills to agent skill dirs")
@@ -178,7 +186,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "apply-verdicts":
-        from .ledger import apply_vlm_verdicts
+        from .ledger import apply_vlm_verdicts, parse_scene_selector
 
         suspects: dict[str, str] = {}
         for item in args.suspect:
@@ -186,12 +194,16 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError(f"ERR_FFQA_BAD_SUSPECT: expected idx=note, got {item!r}")
             k, v = item.split("=", 1)
             suspects[k.strip()] = v.strip()
+        scene_indices = parse_scene_selector(args.scenes) if args.scenes is not None else None
         res = apply_vlm_verdicts(
             Path(args.ledger_dir),
             args.run_id,
             args.model,
             args.verdict,
             suspects_by_idx=suspects,
+            scene_indices=scene_indices,
+            sheet=args.sheet,
+            allow_multi_sheet_all=bool(args.all_pending),
         )
         print(json.dumps(res, indent=2, ensure_ascii=False))
         return 0

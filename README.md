@@ -27,7 +27,7 @@
 
 Windows PC 게임과 GUI 애플리케이션을 백그라운드에서 실행, 캡처, 조작하고 로컬라이제이션 QA까지 수행하는 Agent Skill과 범용 테스트 파이프라인입니다. 업스트림 `walidboulanouar/freefall`(`v0.3.1` / `88520b21c6afdb85ad616d3486ca6cf988a40eeb`)을 고정 커밋으로 직접 설치해 단일 `.venv`에서 `frida`, `mcp`, `pywin32`, `pillow`, `websockets`와 함께 실행합니다.
 
-이 저장소는 읽기 전용 타깃 정찰과 4종 프리셋 스캐폴딩, RVA 없이 동작하는 범용 D3D9 백버퍼 자동 캡처와 상대 리센터링 마우스 주입, 하네스별 MCP 등록 페이로드 생성, 크롤러, 린터, 장부, VLM 판정 도구를 제공합니다. 특정 타이틀의 텍스트 훅 RVA나 전용 씬 어댑터는 각 게임 프로젝트 저장소에서 관리합니다.
+이 저장소는 레거시 D3D9 기반 현지화 대화 텍스트 검수 파이프라인에서 공통 코어를 추출해 범용화한 결과입니다. 읽기 전용 타깃 정찰과 4종 프리셋 스캐폴딩, RVA 없이 동작하는 범용 D3D9 백버퍼 자동 캡처와 상대 리센터링 마우스 주입, 하네스별 MCP 등록 페이로드 생성, 크롤러, 린터, 장부, VLM 판정 도구를 제공합니다. 현대 DX11, Unity, Unreal, 일반 GUI 타깃의 입력 주입과 텍스트 훅은 타깃별 검증과 어댑터 확장이 전제되며, 특정 타이틀의 텍스트 훅 RVA나 전용 씬 어댑터는 각 게임 프로젝트 저장소에서 관리합니다.
 
 ## 설치
 
@@ -115,10 +115,10 @@ python <installed-skills-dir>/freefall-qa/scripts/bootstrap.py --venv <project-d
 | `freefall-qa build-agent <profile> [--out <path>]` | 피처 플래그와 어댑터를 결합한 Frida JS 번들을 생성합니다. |
 | `freefall-qa probe-window --exe <name>` | 실행 중인 프로세스의 창과 `PrintWindow` 플래그(`2`, `1`, `0`) 결과를 진단합니다. |
 | `freefall-qa client --profile <path> [...]` | Freefall Protocol v1 WebSocket 클라이언트를 실행합니다. |
-| `freefall-qa mcp --profile <path> [--serve ...]` | 프로파일 prefix 기반 10개 MCP 도구 서버를 실행하며, 대상 앱 미연결 시 로컬 데스크톱 캡처 폴백을 차단합니다. |
-| `freefall-qa crawl --profile <path> [--steps N] [--label L] [...]` | 결정론적 선형 크롤러를 실행하고 `run_id`별로 분리된 컨택트 시트를 생성합니다. |
+| `freefall-qa mcp --profile <path> [--serve ...]` | 프로파일 prefix 기반 10개 MCP 도구 서버를 실행하며, `burst_capture`는 기본 비덮어쓰기 `burst_id`와 입력 세대 기준 신선도 추적을 제공하고 대상 앱 미연결 시 로컬 데스크톱 캡처 폴백을 차단합니다. |
+| `freefall-qa crawl --profile <path> [--steps N] [--label L] [...]` | 결정론적 선형 크롤러를 실행하고 `run_id`별로 분리된 컨택트 시트와 `steps_requested`, `completion_status` 상태를 기록합니다. |
 | `freefall-qa ledger-summary --ledger-dir <dir>` | `qa_ledger.jsonl`을 기준으로 `qa_coverage.json` 요약을 재계산합니다. |
-| `freefall-qa apply-verdicts --ledger-dir <dir> --run-id <id> --model <m> --verdict PASS [--suspect 03=note ...]` | 배지 번호를 정규화하고 엄격 검증을 거쳐 VLM 판정을 반영합니다. |
+| `freefall-qa apply-verdicts --ledger-dir <dir> --run-id <id> --model <m> --verdict PASS [--scenes <range>] [--sheet <name\|num>] [--all-pending] [--suspect 03=note ...]` | 배지 번호와 검수 범위(다중 시트 보호 포함)를 엄격 검증한 뒤 VLM 판정을 반영합니다. |
 | `freefall-qa install-skill [--source <dir>] [--skill <name>] [--target <parent-dir> ...]` | 항상 부모 스킬 디렉터리 기준으로 4개 스킬을 안전하게 교체 설치합니다. |
 
 ## 레퍼런스
@@ -137,7 +137,7 @@ python <installed-skills-dir>/freefall-qa/scripts/bootstrap.py --venv <project-d
 - 개인 PC 절대 경로, 비밀정보, 토큰, 일반 이메일, 사설 IP는 저장소에 기록하지 않으며 프로파일 경로는 `${ENV_VAR}`로 주입합니다. Git 커밋 작성자 헤더에는 조직 기반 기여에 쓰는 GitHub noreply 주소(`@users.noreply.github.com`)만 허용합니다.
 - `mcp-config`는 비밀 변수 이름에 평문 값이 들어오면 `ERR_FFQA_MCP_SECRET_LITERAL` 오류로 거부하며 `${ENV_VAR}` 참조만 허용합니다.
 - 클라이언트와 크롤러 스폰 경로는 MCP와 직접 CLI 공통으로 `_API_KEY`, `_KEY`, `_TOKEN`, `_SECRET`, `_PASSWORD`, `_PASS`, `_PASSWD`, `_CREDENTIAL`, `_CREDENTIALS`, `_AUTH`, `_COOKIE`, `_PAT`, `_DSN`, `_CONNECTION_STRING` 접미사와 `DATABASE_URL`, `PIP_INDEX_URL`, `AWS_*` 등 민감 환경변수를 제거합니다.
-- 안티치트가 감지된 타깃에서는 스캐폴딩과 Frida attach 양쪽이 모두 차단되며(`ERR_FFQA_ANTICHEAT_BLOCKED`), DRM, 안티치트, 격리 데스크톱 경계 우회를 지원하지 않습니다.
+- 안티치트가 감지된 타깃에서는 스캐폴딩과 Frida attach 양쪽이 모두 차단되며(`ERR_FFQA_ANTICHEAT_BLOCKED`), DRM, 안티치트, 격리 데스크톱 경계 우회를 지원하지 않습니다. 다만 안티치트 감지는 파일명과 디렉터리 시그니처 휴리스틱 기반이라 미탐이 발생할 수 있으며, 환경변수 정제와 소유 PID 추적을 포함한 가드는 정당한 로컬 테스트 권한 환경에서 오작동을 줄이기 위한 방어 장치입니다.
 
 ## 개발과 검증
 
@@ -149,7 +149,7 @@ pre-commit install
 .\.venv\Scripts\python.exe -X utf8 scripts/validate_skill_repo.py --strict-tracked --check-history
 ```
 
-`node`가 설치된 환경에서는 단위 테스트에 조립된 Frida JS 문법 검사도 함께 포함됩니다. Claude Code 호환 메타데이터는 `.claude-plugin/`을, Codex 플러그인 메타데이터는 `.codex-plugin/plugin.json`을 사용하며, 버전별 이력은 [변경 이력](CHANGELOG.md)에 기록합니다.
+`node`가 설치된 환경에서는 단위 테스트에 조립된 Frida JS 문법 검사도 함께 포함됩니다. 오프라인 CI에서 업스트림 `freefall`이 설치되지 않으면 관련 호환성 테스트 일부가 스킵되므로, 실기 연동 전 `freefall-qa doctor`로 호환성을 확인합니다. Claude Code 호환 메타데이터는 `.claude-plugin/`을, Codex 플러그인 메타데이터는 `.codex-plugin/plugin.json`을 사용하며, 버전별 이력은 [변경 이력](CHANGELOG.md)에 기록합니다.
 
 ## 문의 및 라이선스
 
