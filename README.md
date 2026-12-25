@@ -5,7 +5,7 @@
 
 <div align="center">
 
-[![버전][version-shield]][repo-url]
+[![릴리스][release-shield]][release-url]
 [![호환][compat-shield]][repo-url]
 [![Python][python-shield]][repo-url]
 [![MIT 라이선스][license-shield]][license-url]
@@ -160,7 +160,8 @@ pre-commit install
 
 이 저장소는 [MIT 라이선스](LICENSE)를 따릅니다. 외부 의존성 라이선스, 상표, 저작물과 DRM 경계 고지는 [NOTICE](NOTICE)에서 확인할 수 있습니다.
 
-[version-shield]: https://img.shields.io/badge/version-0.1.0-5B5BD6?style=flat-square
+[release-shield]: https://img.shields.io/github/v/release/Team-JHF-Patch/jhf-freefall-qa?style=flat-square&color=5B5BD6
+[release-url]: https://github.com/Team-JHF-Patch/jhf-freefall-qa/releases
 [compat-shield]: https://img.shields.io/badge/Claude_Code_%C2%B7_Codex-Agent_Skill-1F2937?style=flat-square
 [python-shield]: https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square
 [license-shield]: https://img.shields.io/badge/license-MIT-blue?style=flat-square
