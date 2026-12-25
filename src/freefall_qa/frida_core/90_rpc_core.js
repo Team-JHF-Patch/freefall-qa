@@ -32,6 +32,9 @@ function initCore() {
             } catch (e) {}
         }
     }
+    if (feats.d3d9Capture && !state.hooks.presentBefore && typeof initAutoD3D9PresentHook === 'function') {
+        initAutoD3D9PresentHook();
+    }
 }
 
 initCore();
@@ -40,6 +43,68 @@ var _MODIFIER_VKS = {
     0x10: true, 0x11: true, 0x12: true,
     0xa0: true, 0xa1: true, 0xa2: true, 0xa3: true, 0xa4: true, 0xa5: true
 };
+
+function _isRelativeRecenterMouse() {
+    var feats = CONFIG.features || {};
+    if (!feats.cursorGuard) return false;
+    var lc = state.lastSetCursorPos;
+    return !!(
+        state.counts.setCursorPosBlocked >= 1 &&
+        lc &&
+        typeof lc.clientX === 'number' &&
+        typeof lc.clientY === 'number' &&
+        lc.clientX >= 64 &&
+        lc.clientY >= 64
+    );
+}
+
+function _sendRelativeMoveTo(tx, ty) {
+    var cx = Math.round(state.lastSetCursorPos.clientX);
+    var cy = Math.round(state.lastSetCursorPos.clientY);
+    var lw = Number(CONFIG.logicalWidth || 800.0);
+    var lh = Number(CONFIG.logicalHeight || 600.0);
+    var mouseW = cx * 2.0;
+    var mouseH = cy * 2.0;
+    var mx = Math.round(clampCoord(tx, lw) * (mouseW / (lw > 0 ? lw : 800.0)));
+    var my = Math.round(clampCoord(ty, lh) * (mouseH / (lh > 0 ? lh : 600.0)));
+    var ok = true;
+    var steps = 0;
+
+    // Home cursor to (0, 0) via repeated zero-origin moves before seeking relative delta.
+    for (var hi = 0; hi < 3; hi++) {
+        if (!postMessageFn(state.hwnd, WM_MOUSEMOVE, ptr(0), ptr(0))) {
+            ok = false;
+        }
+        Thread.sleep(0.012);
+    }
+
+    var maxStepX = Math.max(1, Math.floor(cx * 0.75));
+    var maxStepY = Math.max(1, Math.floor(cy * 0.75));
+    var remX = mx;
+    var remY = my;
+    while ((remX > 0 || remY > 0) && steps < 16) {
+        var sx = Math.min(remX, maxStepX);
+        var sy = Math.min(remY, maxStepY);
+        var lp = ((((cy + sy) & 0xffff) << 16) | ((cx + sx) & 0xffff)) >>> 0;
+        if (!postMessageFn(state.hwnd, WM_MOUSEMOVE, ptr(0), ptr(lp))) {
+            ok = false;
+        }
+        Thread.sleep(0.012);
+        remX -= sx;
+        remY -= sy;
+        steps += 1;
+    }
+
+    return {
+        posted: ok,
+        route: 'relative_recenter',
+        steps: steps,
+        centerX: cx,
+        centerY: cy,
+        mouseX: mx,
+        mouseY: my
+    };
+}
 
 var _exports = {
     setHwnd: function (hwndInt) {
@@ -53,6 +118,7 @@ var _exports = {
             hwnd: state.hwnd.toString(),
             hooks: state.hooks,
             counts: state.counts,
+            lastSetCursorPos: state.lastSetCursorPos,
             recentPopups: state.recentPopups
         };
         for (var i = 0; i < _adapters.length; i++) {
@@ -87,6 +153,22 @@ var _exports = {
         }
         var posted = false;
         if (postMessageFn && !state.hwnd.isNull()) {
+            if (!adapterHandled && _isRelativeRecenterMouse()) {
+                var rel = _sendRelativeMoveTo(tx, ty);
+                return {
+                    ok: rel.posted,
+                    adapterHandled: false,
+                    posted: rel.posted,
+                    route: rel.route,
+                    steps: rel.steps,
+                    centerX: rel.centerX,
+                    centerY: rel.centerY,
+                    x: tx,
+                    y: ty,
+                    clientX: rel.mouseX,
+                    clientY: rel.mouseY
+                };
+            }
             var lParamVal = (((Math.round(pt.y) & 0xffff) << 16) | (Math.round(pt.x) & 0xffff)) >>> 0;
             posted = !!postMessageFn(state.hwnd, WM_MOUSEMOVE, ptr(0), ptr(lParamVal));
         }
@@ -111,6 +193,8 @@ var _exports = {
         var hold = Math.max(15, Math.min(500, parseInt(holdMs || 35, 10)));
         var lParamVal = (((Math.round(pt.y) & 0xffff) << 16) | (Math.round(pt.x) & 0xffff)) >>> 0;
         var lParam = ptr(lParamVal);
+        var outClientX = Math.round(pt.x);
+        var outClientY = Math.round(pt.y);
 
         state.targetMouse.x = tx;
         state.targetMouse.y = ty;
@@ -126,29 +210,51 @@ var _exports = {
             }
         }
         var route = 'none';
+        var okMove = false;
         var okDown = false;
         var okUp = false;
+        var vkBtn = isRight ? 0x02 : 0x01;
         if (postMessageFn && !state.hwnd.isNull()) {
-            route = 'postmessage';
-            okDown = !!postMessageFn(state.hwnd, downMsg, wParam, lParam);
-            Thread.sleep(hold / 1000.0);
-            for (var j = 0; j < _adapters.length; j++) {
-                if (typeof _adapters[j].onMoveMouse === 'function') {
-                    try {
-                        _adapters[j].onMoveMouse(tx, ty);
-                    } catch (e) {}
+            if (!wroteCoords && _isRelativeRecenterMouse()) {
+                var rel = _sendRelativeMoveTo(tx, ty);
+                Thread.sleep(0.025);
+                var relLParam = ptr((((rel.mouseY & 0xffff) << 16) | (rel.mouseX & 0xffff)) >>> 0);
+                route = 'postmessage_relative';
+                okMove = rel.posted;
+                outClientX = rel.mouseX;
+                outClientY = rel.mouseY;
+                state.activeVks[String(vkBtn)] = Date.now() + hold + 25;
+                okDown = !!postMessageFn(state.hwnd, downMsg, wParam, relLParam);
+                Thread.sleep(hold / 1000.0);
+                delete state.activeVks[String(vkBtn)];
+                okUp = !!postMessageFn(state.hwnd, upMsg, ptr(0), relLParam);
+            } else {
+                route = 'postmessage';
+                okMove = !!postMessageFn(state.hwnd, WM_MOUSEMOVE, ptr(0), lParam);
+                Thread.sleep(0.015);
+                state.activeVks[String(vkBtn)] = Date.now() + hold + 25;
+                okDown = !!postMessageFn(state.hwnd, downMsg, wParam, lParam);
+                Thread.sleep(hold / 1000.0);
+                for (var j = 0; j < _adapters.length; j++) {
+                    if (typeof _adapters[j].onMoveMouse === 'function') {
+                        try {
+                            _adapters[j].onMoveMouse(tx, ty);
+                        } catch (e) {}
+                    }
                 }
+                delete state.activeVks[String(vkBtn)];
+                okUp = !!postMessageFn(state.hwnd, upMsg, ptr(0), lParam);
             }
-            okUp = !!postMessageFn(state.hwnd, upMsg, ptr(0), lParam);
         }
         return {
             ok: route !== 'none' && okDown && okUp,
             route: route,
+            moved: okMove,
             wroteCoords: wroteCoords,
             x: tx,
             y: ty,
-            clientX: Math.round(pt.x),
-            clientY: Math.round(pt.y),
+            clientX: outClientX,
+            clientY: outClientY,
             button: isRight ? 'right' : 'left'
         };
     },
@@ -232,7 +338,9 @@ var _exports = {
         }
         var ok1 = !!postMessageFn(state.hwnd, 0x001c, ptr(1), ptr(0));
         var ok2 = !!postMessageFn(state.hwnd, 0x0006, ptr(1), ptr(0));
-        return { ok: ok1 && ok2 };
+        var ok3 = !!postMessageFn(state.hwnd, 0x0007, ptr(0), ptr(0));
+        state.counts.wmActivateSent += 1;
+        return { ok: ok1 && ok2, setFocus: ok3 };
     },
     requestFrameCapture: function (outPath) {
         if (state.captureReq.inFlight || state.captureReq.pending) {

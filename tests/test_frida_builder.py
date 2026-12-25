@@ -35,6 +35,17 @@ def test_build_generic_and_d3d9_example_agents_and_x64_abi_safety(tmp_path: Path
     assert "MessageBoxW" in generic_js
     assert "MessageBoxExW" in generic_js
     assert "scaleLogicalToClient" in generic_js
+    assert "initAutoD3D9PresentHook" in generic_js
+    assert "findSystemD3D9" in generic_js
+    assert "GetCursorPos" in generic_js
+    assert "ClientToScreen" in generic_js
+    assert "ScreenToClient" in generic_js
+    assert "lastSetCursorPos" in generic_js
+    assert "_sendRelativeMoveTo" in generic_js
+    assert "relative_recenter" in generic_js
+    assert "postmessage_relative" in generic_js
+    assert "WM_MOUSEMOVE" in generic_js
+    assert "wmActivateSent" in generic_js
     assert ">>> 0" in generic_js
     # No raw hardcoded 'stdcall' outside the ABI selector line.
     bad_stdcall = [ln for ln in generic_js.splitlines() if "'stdcall'" in ln and "var ABI =" not in ln]

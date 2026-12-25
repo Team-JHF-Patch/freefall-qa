@@ -135,9 +135,13 @@ PRIVATE_NETS = (
     ipaddress.ip_network("100" + ".64.0.0/10"),
 )
 
-# Narrow allowlist for standard Windows system DLL paths required by DirectInput hooking.
+# Narrow allowlist for standard Windows system DLL paths required by DirectInput and D3D9 hooking.
 _SYS_DRIVE = chr(67) + ":" + (_BS * 2)
 ALLOWLISTED_PATH_SUBSTRINGS: dict[str, tuple[str, ...]] = {
+    "src/freefall_qa/frida_core/30_d3d9_capture.js": (
+        _SYS_DRIVE + "Windows" + (_BS * 2) + "SysWOW64" + (_BS * 2) + "d3d9.dll",
+        _SYS_DRIVE + "Windows" + (_BS * 2) + "System32" + (_BS * 2) + "d3d9.dll",
+    ),
     "src/freefall_qa/frida_core/40_input_dinput.js": (
         _SYS_DRIVE + "Windows" + (_BS * 2) + "SysWOW64" + (_BS * 2) + "dinput8.dll",
         _SYS_DRIVE + "Windows" + (_BS * 2) + "System32" + (_BS * 2) + "dinput8.dll",

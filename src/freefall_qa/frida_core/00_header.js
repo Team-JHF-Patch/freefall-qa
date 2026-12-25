@@ -36,13 +36,18 @@ var state = {
         getAsyncKeyState: false,
         getKeyState: false,
         textDraw: false,
-        presentBefore: false
+        presentBefore: false,
+        d3d9AutoPresent: false,
+        d3d9Error: null,
+        getCursorPosSpoofed: false
     },
     counts: {
         lbtnDown: 0,
         rbtnDown: 0,
         setCursorPosBlocked: 0,
         clipCursorBlocked: 0,
+        getCursorPosSpoofed: 0,
+        wmActivateSent: 0,
         popupsSuppressed: 0,
         debugPopupsBlocked: 0,
         diGetDeviceState: 0,
@@ -53,6 +58,7 @@ var state = {
         diAcquireSpoofed: 0,
         vkInjected: 0,
         textDraw: 0,
+        presentCalls: 0,
         d3dCaptures: 0
     },
     pDevicePtr: ptr(0),
@@ -80,6 +86,7 @@ var state = {
     recentText: [],
     recentTextSeen: {},
     recentPopups: [],
+    lastSetCursorPos: null,
     adapterState: {}
 };
 
@@ -239,6 +246,24 @@ if (getClientRectAddr) {
         getClientRectFn = new NativeFunction(getClientRectAddr, 'int', ['pointer', 'pointer'], ABI);
     } catch (e) {
         getClientRectFn = null;
+    }
+}
+var clientToScreenAddr = getExport('user32.dll', 'ClientToScreen');
+var clientToScreenFn = null;
+if (clientToScreenAddr) {
+    try {
+        clientToScreenFn = new NativeFunction(clientToScreenAddr, 'int', ['pointer', 'pointer'], ABI);
+    } catch (e) {
+        clientToScreenFn = null;
+    }
+}
+var screenToClientAddr = getExport('user32.dll', 'ScreenToClient');
+var screenToClientFn = null;
+if (screenToClientAddr) {
+    try {
+        screenToClientFn = new NativeFunction(screenToClientAddr, 'int', ['pointer', 'pointer'], ABI);
+    } catch (e) {
+        screenToClientFn = null;
     }
 }
 var _clientRectBuf = Memory.alloc(16);

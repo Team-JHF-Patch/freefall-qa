@@ -548,7 +548,23 @@ class FreefallGameClient:
                 await asyncio.to_thread(self._write_textdraw_file, frida_st)
 
             async def sync_telemetry_and_native(img, meta: dict) -> None:
-                await asyncio.to_thread(img.save, self.latest_native_path, "PNG")
+                def _save_png_atomic(target_img, out_path: Path) -> None:
+                    tmp = out_path.with_name(f".{out_path.name}.tmp.{os.getpid()}.png")
+                    try:
+                        target_img.save(tmp, "PNG")
+                        for attempt in range(5):
+                            try:
+                                os.replace(tmp, out_path)
+                                return
+                            except PermissionError:
+                                if attempt == 4:
+                                    raise
+                                time.sleep(0.02 * (attempt + 1))
+                    except BaseException:
+                        tmp.unlink(missing_ok=True)
+                        raise
+
+                await asyncio.to_thread(_save_png_atomic, img, self.latest_native_path)
                 frida_st = (
                     await asyncio.to_thread(self.frida_script.exports_sync.status)
                     if self.frida_script is not None

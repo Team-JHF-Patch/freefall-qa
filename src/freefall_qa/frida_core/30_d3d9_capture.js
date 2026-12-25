@@ -237,3 +237,172 @@ function triggerPendingFrameCapture(pDevice) {
         state.captureReq.inFlight = false;
     }
 }
+
+function findSystemD3D9() {
+    var mods = Process.enumerateModules();
+    for (var i = 0; i < mods.length; i++) {
+        var m = mods[i];
+        if (m.name.toLowerCase() === 'd3d9.dll') {
+            var p = m.path.toLowerCase();
+            if (p.indexOf('\\system32\\') >= 0 || p.indexOf('\\syswow64\\') >= 0) {
+                return m;
+            }
+        }
+    }
+    var candidates = PTR === 4
+        ? ['C:\\Windows\\SysWOW64\\d3d9.dll', 'C:\\Windows\\System32\\d3d9.dll']
+        : ['C:\\Windows\\System32\\d3d9.dll'];
+    for (var ci = 0; ci < candidates.length; ci++) {
+        try {
+            return Module.load(candidates[ci]);
+        } catch (e) {}
+    }
+    return null;
+}
+
+function initAutoD3D9PresentHook() {
+    if (state.hooks.presentBefore) return;
+    try {
+        var sysD3d = findSystemD3D9();
+        if (!sysD3d) {
+            state.hooks.d3d9Error = 'system_d3d9_or_Direct3DCreate9_not_found';
+            return;
+        }
+        var d3dCreateAddr = sysD3d.findExportByName('Direct3DCreate9');
+        if (!d3dCreateAddr) {
+            state.hooks.d3d9Error = 'system_d3d9_or_Direct3DCreate9_not_found';
+            return;
+        }
+        var createWinAddr = getExport('user32.dll', 'CreateWindowExA');
+        var destroyWinAddr = getExport('user32.dll', 'DestroyWindow');
+        if (!createWinAddr || !destroyWinAddr || !getModuleHandleFn) {
+            state.hooks.d3d9Error = 'win32_dummy_window_api_missing';
+            return;
+        }
+
+        var d3dCreateFn = new NativeFunction(d3dCreateAddr, 'pointer', ['uint32'], ABI);
+        var createWinFn = new NativeFunction(
+            createWinAddr,
+            'pointer',
+            [
+                'uint32', 'pointer', 'pointer', 'uint32',
+                'int', 'int', 'int', 'int',
+                'pointer', 'pointer', 'pointer', 'pointer'
+            ],
+            ABI
+        );
+        var destroyWinFn = new NativeFunction(destroyWinAddr, 'int', ['pointer'], ABI);
+
+        var dummyHwnd = ptr(0);
+        var pD3D = ptr(0);
+        var pDev = ptr(0);
+        var presentAddr = ptr(0);
+        try {
+            var hInst = getModuleHandleFn(ptr(0));
+            dummyHwnd = createWinFn(
+                0,
+                Memory.allocAnsiString('STATIC'),
+                Memory.allocAnsiString('ffqa_d3d9_probe'),
+                0,
+                0, 0, 1, 1,
+                ptr(0), ptr(0), hInst, ptr(0)
+            );
+            if (!dummyHwnd || dummyHwnd.isNull()) {
+                state.hooks.d3d9Error = 'dummy_window_create_failed';
+                return;
+            }
+            pD3D = d3dCreateFn(32); // D3D_SDK_VERSION
+            if (!pD3D || pD3D.isNull()) {
+                state.hooks.d3d9Error = 'Direct3DCreate9_returned_null';
+                return;
+            }
+
+            var pPP = Memory.alloc(64);
+            pPP.writeByteArray(new Uint8Array(64).buffer);
+            pPP.writeU32(1);            // BackBufferWidth
+            pPP.add(0x04).writeU32(1);  // BackBufferHeight
+            pPP.add(0x08).writeU32(0);  // BackBufferFormat = D3DFMT_UNKNOWN
+            pPP.add(0x0c).writeU32(1);  // BackBufferCount
+            pPP.add(0x18).writeU32(1);  // SwapEffect = D3DSWAPEFFECT_DISCARD
+            var hDevWinOff = (PTR === 4) ? 0x1c : 0x20;
+            var windowedOff = (PTR === 4) ? 0x20 : 0x28;
+            pPP.add(hDevWinOff).writePointer(dummyHwnd);
+            pPP.add(windowedOff).writeU32(1);
+
+            var d3dVtbl = pD3D.readPointer();
+            var createDeviceFn = new NativeFunction(
+                d3dVtbl.add(16 * PTR).readPointer(),
+                'int32',
+                ['pointer', 'uint32', 'uint32', 'pointer', 'uint32', 'pointer', 'pointer'],
+                ABI
+            );
+            var ppDev = Memory.alloc(PTR);
+            ppDev.writePointer(ptr(0));
+            // Try HAL first, then fall back to NULLREF when GPU creation is unavailable.
+            var halHr = createDeviceFn(pD3D, 0, 1, dummyHwnd, 0x22, pPP, ppDev);
+            var nullHr = halHr;
+            if (halHr !== 0 || ppDev.readPointer().isNull()) {
+                ppDev.writePointer(ptr(0));
+                nullHr = createDeviceFn(pD3D, 0, 4, dummyHwnd, 0x22, pPP, ppDev);
+            }
+            if (nullHr !== 0 || ppDev.readPointer().isNull()) {
+                state.hooks.d3d9Error = 'CreateDevice_hal_hr=0x' + (halHr >>> 0).toString(16)
+                    + '_nullref_hr=0x' + (nullHr >>> 0).toString(16);
+                return;
+            }
+            pDev = ppDev.readPointer();
+            var devVtbl = pDev.readPointer();
+            presentAddr = devVtbl.add(17 * PTR).readPointer();
+        } finally {
+            if (!pDev.isNull()) {
+                try {
+                    var devRelVtbl = pDev.readPointer();
+                    var devRelease = new NativeFunction(
+                        devRelVtbl.add(2 * PTR).readPointer(),
+                        'uint32',
+                        ['pointer'],
+                        ABI
+                    );
+                    devRelease(pDev);
+                } catch (e) {}
+            }
+            if (!pD3D.isNull()) {
+                try {
+                    var d3dRelVtbl = pD3D.readPointer();
+                    var d3dRelease = new NativeFunction(
+                        d3dRelVtbl.add(2 * PTR).readPointer(),
+                        'uint32',
+                        ['pointer'],
+                        ABI
+                    );
+                    d3dRelease(pD3D);
+                } catch (e) {}
+            }
+            if (dummyHwnd && !dummyHwnd.isNull()) {
+                try {
+                    destroyWinFn(dummyHwnd);
+                } catch (e) {}
+            }
+        }
+
+        if (!presentAddr || presentAddr.isNull()) {
+            state.hooks.d3d9Error = 'Present_vtable_null';
+            return;
+        }
+        Interceptor.attach(presentAddr, {
+            onEnter: function (args) {
+                state.counts.presentCalls += 1;
+                var dev = args[0];
+                if (dev && !dev.isNull()) {
+                    state.pDevicePtr = dev;
+                    triggerPendingFrameCapture(dev);
+                }
+            }
+        });
+        state.hooks.presentBefore = true;
+        state.hooks.d3d9AutoPresent = true;
+        state.hooks.d3d9Error = null;
+    } catch (e) {
+        state.hooks.d3d9Error = 'exception:' + e.message;
+    }
+}

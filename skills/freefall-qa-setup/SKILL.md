@@ -65,15 +65,27 @@ python <installed-skills-dir>/freefall-qa/scripts/bootstrap.py --venv <project-d
 ```
 
 - `pw2`에서 `std > 5`, `non_black_ratio > 0.1`이면 `capture.mode = "printwindow"` 또는 `"auto"`로 충분합니다.
-- 모두 검은 화면이면 대상 렌더러에 따라 분기합니다. 구형 D3D9 게임이면 `legacy_d3d9_dinput` 백버퍼 훅 어댑터 단계로 넘기고, DX11+/Unity/Unreal/Electron 등 현대 렌더러는 창 모드·GPU 가속 옵션 또는 전용 캡처 백엔드를 먼저 확인합니다.
+- 모두 검은 화면 또는 순백 화면이면 대상 렌더러와 실행 데스크톱을 함께 확인합니다. 구형 D3D9 게임은 RVA 없는 범용 시스템 `d3d9.dll` `Present` vtable 자동 후킹(`d3d9AutoPresent`)을 우선 시도하고, 격리 데스크톱에서 `D3DERR_NOTAVAILABLE (0x8876086a)`가 발생하면 아래 Phase 4의 MCP 등록 경로로 일반 데스크톱 세션에서 다시 실행합니다. DX11+/Unity/Unreal/Electron 등 현대 렌더러는 창 모드·GPU 가속 옵션 또는 전용 캡처 백엔드를 먼저 확인합니다.
 
 ### Phase 4: MCP 설정 생성 및 등록
 
-```powershell
-.\.venv\Scripts\python.exe -m freefall_qa mcp-config --profile <target-qa-dir>/<prefix>.toml
-```
+하네스별 세부 절차와 격리 데스크톱 주의 사항은 [references/mcp-registration.md](references/mcp-registration.md)를 확인합니다.
 
-출력된 `env` 플레이스홀더만 실제 로컬 환경 값으로 채워 MCP 클라이언트에 등록합니다.
+1. `validate-profile` 통과, `FREEFALL_PORT` 미충돌, `<PREFIX>_CLIENT_PYTHON=""` 유지, 비밀 환경변수 평문 배제를 확인합니다.
+2. 대상 하네스에 맞는 포맷(`json`, `t3`, `claude`, `codex`)으로 등록 페이로드를 생성합니다.
+   ```powershell
+   .\.venv\Scripts\python.exe -m freefall_qa mcp-config `
+     --profile <target-qa-dir>/<prefix>.toml `
+     --format <json|t3|claude|codex> `
+     --env <PREFIX>_GAME_DIR=<game-dir> `
+     --env <PREFIX>_SCRATCH_DIR=<target-qa-dir>/scratch `
+     --env <PREFIX>_LEDGER_DIR=<target-qa-dir>/ledger `
+     --env <PREFIX>_CLIENT_PYTHON=
+   ```
+   (`mcp-config`는 `*_API_KEY`·`*_TOKEN`·`*_SECRET` 등의 평문 리터럴을 `ERR_FFQA_MCP_SECRET_LITERAL`로 거부하므로 `${ENV_VAR}` 참조만 사용합니다.)
+3. 공식 경로로 등록합니다(T3 Code는 `t3_mcp_server_update`에 `arguments` 전달, Claude Code/Codex는 `argv` 실행, 범용 JSON 클라이언트는 `mcpServers` 병합).
+4. 필요 시 세션 리로드 후 `<prefix>_client_status`·`<prefix>_watchdog_check` 호출로 10개 도구 노출과 안전 응답을 확인합니다.
+5. 임시 검증 서버는 종료 시 `stop_client` 후 `remove_arguments` 또는 `remove_argv`로 등록 해제합니다.
 
 ## 다음 단계 라우팅
 

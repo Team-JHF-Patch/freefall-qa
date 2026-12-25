@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import importlib
 import importlib.util
+import json
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -15,6 +18,7 @@ from freefall_qa.upstream import (
     UPSTREAM_FREEFALL_TAG,
     assert_upstream_compat,
     check_upstream_compat,
+    format_mcp_registration,
     generate_mcp_config,
     upstream_freefall_spec,
 )
@@ -106,3 +110,95 @@ def test_generate_mcp_config_skips_comments_and_optional_client_python(tmp_path:
     assert "SAMPLE_GAME_DIR" in entry["env"]
     assert entry["env"]["SAMPLE_GAME_DIR"].startswith("<set ")
     assert entry["env"]["SAMPLE_CLIENT_PYTHON"] == ""
+
+
+def test_generate_mcp_config_env_binding_and_secret_guard(tmp_path: Path):
+    fake_python = tmp_path / "venv" / "python"
+    profile_path = REPO_ROOT / "profiles" / "examples" / "d3d9_game.toml"
+
+    cfg = generate_mcp_config(
+        profile_path,
+        python_exe=fake_python,
+        server_name="sample_srv",
+        env_values={
+            "SAMPLE_GAME_DIR": "<game-dir>",
+            "OPENAI_API_KEY": "${OPENAI_API_KEY}",
+        },
+    )
+    entry = cfg["mcpServers"]["sample_srv"]
+    assert entry["env"]["SAMPLE_GAME_DIR"] == "<game-dir>"
+    assert entry["env"]["OPENAI_API_KEY"] == "${OPENAI_API_KEY}"
+
+    with pytest.raises(ValueError, match="ERR_FFQA_MCP_SECRET_LITERAL"):
+        generate_mcp_config(
+            profile_path,
+            python_exe=fake_python,
+            env_values={"OPENAI_API_KEY": "plain-not-a-ref"},
+        )
+
+
+def test_format_mcp_registration_all_harnesses_and_cli(tmp_path: Path):
+    fake_python = tmp_path / "venv" / "python"
+    profile_path = REPO_ROOT / "profiles" / "examples" / "d3d9_game.toml"
+    cfg = generate_mcp_config(
+        profile_path,
+        python_exe=fake_python,
+        server_name="sample_srv",
+        env_values={"SAMPLE_GAME_DIR": "<game-dir>"},
+    )
+
+    assert format_mcp_registration(cfg, "json") == cfg
+
+    t3 = format_mcp_registration(cfg, "t3", project_id="proj_123")
+    assert t3["tool"] == "t3_mcp_server_update"
+    assert t3["arguments"]["projectId"] == "proj_123"
+    assert t3["arguments"]["server"]["enabled"] is True
+    assert t3["arguments"]["server"]["env"]["SAMPLE_GAME_DIR"] == "<game-dir>"
+    assert t3["remove_arguments"] == {"name": "sample_srv", "server": None, "projectId": "proj_123"}
+
+    claude = format_mcp_registration(cfg, "claude")
+    assert claude["argv"][:6] == ["claude", "mcp", "add", "--scope", "local", "sample_srv"]
+    assert "-e" in claude["argv"]
+    assert "SAMPLE_GAME_DIR=<game-dir>" in claude["argv"]
+    assert claude["remove_argv"] == ["claude", "mcp", "remove", "--scope", "local", "sample_srv"]
+
+    codex = format_mcp_registration(cfg, "codex")
+    assert codex["argv"][:4] == ["codex", "mcp", "add", "sample_srv"]
+    assert "--env" in codex["argv"]
+    assert "SAMPLE_GAME_DIR=<game-dir>" in codex["argv"]
+    assert codex["remove_argv"] == ["codex", "mcp", "remove", "sample_srv"]
+
+    with pytest.raises(ValueError, match="ERR_FFQA_MCP_UNSUPPORTED_FORMAT"):
+        format_mcp_registration(cfg, "unknown")
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "freefall_qa",
+            "mcp-config",
+            "--profile",
+            str(profile_path),
+            "--format",
+            "t3",
+            "--name",
+            "cli_srv",
+            "--env",
+            "SAMPLE_GAME_DIR=<game-dir>",
+            "--env",
+            "SAMPLE_CLIENT_PYTHON=",
+            "--project-id",
+            "proj_cli",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    cli_out = json.loads(proc.stdout)
+    assert cli_out["format"] == "t3"
+    assert cli_out["server_name"] == "cli_srv"
+    assert cli_out["arguments"]["projectId"] == "proj_cli"
+    assert cli_out["arguments"]["server"]["env"]["SAMPLE_GAME_DIR"] == "<game-dir>"
+    assert cli_out["arguments"]["server"]["env"]["SAMPLE_CLIENT_PYTHON"] == ""

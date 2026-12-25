@@ -12,10 +12,12 @@ import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 from .profile import load_profile
+from .win32 import SECRET_ENV_NAMES, SECRET_ENV_SUFFIXES
 
 DEFAULT_FREEFALL_QA_REPO = "git+https://github.com/Team-JHF-Patch/freefall-qa.git"
 UPSTREAM_FREEFALL_REPO = "https://github.com/walidboulanouar/freefall.git"
@@ -279,11 +281,20 @@ def bootstrap_venv(
     }
 
 
+_ENV_REF_RE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
+
+
+def _is_secret_env_name(key: str) -> bool:
+    upper = key.upper()
+    return upper in SECRET_ENV_NAMES or upper.endswith(SECRET_ENV_SUFFIXES)
+
+
 def generate_mcp_config(
     profile_path: Path,
     *,
     python_exe: str | Path | None = None,
     server_name: str | None = None,
+    env_values: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Generate a portable MCP server registration snippet for a validated target profile."""
     resolved_profile = Path(profile_path).resolve()
@@ -298,6 +309,19 @@ def generate_mcp_config(
         # Optional client_python defaults to the MCP server interpreter when left empty.
         env_hints[token] = "" if token.upper().endswith("_CLIENT_PYTHON") else f"<set {token}>"
 
+    if env_values:
+        for raw_key, raw_val in env_values.items():
+            key = str(raw_key).strip()
+            if not key or any(ch.isspace() for ch in key):
+                raise ValueError(f"ERR_FFQA_MCP_INVALID_ENV_KEY: {raw_key!r}")
+            val = str(raw_val)
+            if _is_secret_env_name(key) and val.strip() and not _ENV_REF_RE.fullmatch(val.strip()):
+                raise ValueError(
+                    f"ERR_FFQA_MCP_SECRET_LITERAL: refusing plaintext secret env '{key}'; "
+                    f"pass '${{{key}}}' reference instead"
+                )
+            env_hints[key] = val
+
     server_entry = {
         "command": cmd_python,
         "args": ["-m", "freefall_qa", "mcp", "--profile", str(resolved_profile)],
@@ -308,6 +332,77 @@ def generate_mcp_config(
         "tool_prefix": prefix,
         "port": profile.freefall.port,
         "mcpServers": {name: server_entry},
+    }
+
+
+def format_mcp_registration(
+    cfg: Mapping[str, Any],
+    fmt: str = "json",
+    *,
+    project_id: str | None = None,
+) -> dict[str, Any]:
+    """Format a generated MCP config payload for json, t3, claude, or codex registration."""
+    fmt_norm = str(fmt or "json").strip().lower()
+    if fmt_norm not in ("json", "t3", "claude", "codex"):
+        raise ValueError(f"ERR_FFQA_MCP_UNSUPPORTED_FORMAT: {fmt!r}")
+    if fmt_norm == "json":
+        return dict(cfg)
+
+    name = str(cfg["server_name"])
+    entry = cfg["mcpServers"][name]
+    command = str(entry["command"])
+    args = [str(a) for a in entry["args"]]
+    env_map = {str(k): str(v) for k, v in (entry.get("env") or {}).items()}
+
+    if fmt_norm == "t3":
+        args_obj: dict[str, Any] = {
+            "name": name,
+            "server": {
+                "enabled": True,
+                "command": command,
+                "args": list(args),
+                "env": dict(env_map),
+            },
+        }
+        remove_obj: dict[str, Any] = {"name": name, "server": None}
+        if project_id:
+            args_obj["projectId"] = str(project_id)
+            remove_obj["projectId"] = str(project_id)
+        return {
+            "format": "t3",
+            "tool": "t3_mcp_server_update",
+            "server_name": name,
+            "tool_prefix": cfg["tool_prefix"],
+            "port": cfg["port"],
+            "arguments": args_obj,
+            "remove_arguments": remove_obj,
+        }
+
+    if fmt_norm == "claude":
+        argv = ["claude", "mcp", "add", "--scope", "local", name]
+        for k, v in env_map.items():
+            argv.extend(["-e", f"{k}={v}"])
+        argv.extend(["--", command, *args])
+        return {
+            "format": "claude",
+            "server_name": name,
+            "tool_prefix": cfg["tool_prefix"],
+            "port": cfg["port"],
+            "argv": argv,
+            "remove_argv": ["claude", "mcp", "remove", "--scope", "local", name],
+        }
+
+    argv = ["codex", "mcp", "add", name]
+    for k, v in env_map.items():
+        argv.extend(["--env", f"{k}={v}"])
+    argv.extend(["--", command, *args])
+    return {
+        "format": "codex",
+        "server_name": name,
+        "tool_prefix": cfg["tool_prefix"],
+        "port": cfg["port"],
+        "argv": argv,
+        "remove_argv": ["codex", "mcp", "remove", name],
     }
 
 

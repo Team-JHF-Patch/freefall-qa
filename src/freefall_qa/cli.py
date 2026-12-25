@@ -108,6 +108,15 @@ def main(argv: list[str] | None = None) -> int:
     p_mcfg.add_argument("--profile", required=True)
     p_mcfg.add_argument("--python", default="")
     p_mcfg.add_argument("--name", default="")
+    p_mcfg.add_argument("--format", choices=["json", "t3", "claude", "codex"], default="json")
+    p_mcfg.add_argument(
+        "--env",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="Bind non-secret env var(s) into the generated MCP config (repeatable)",
+    )
+    p_mcfg.add_argument("--project-id", default="", help="Optional T3 Code projectId for --format t3")
 
     args = p.parse_args(args_list)
 
@@ -245,14 +254,27 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if res["ok"] else 1
 
     if args.cmd == "mcp-config":
-        from .upstream import generate_mcp_config
+        from .upstream import format_mcp_registration, generate_mcp_config
+
+        env_map: dict[str, str] = {}
+        for item in args.env:
+            if "=" not in item:
+                raise ValueError(f"ERR_FFQA_MCP_INVALID_ENV: expected KEY=VALUE, got {item!r}")
+            k, v = item.split("=", 1)
+            env_map[k.strip()] = v
 
         cfg = generate_mcp_config(
             Path(args.profile),
             python_exe=args.python or None,
             server_name=args.name or None,
+            env_values=env_map or None,
         )
-        print(json.dumps(cfg, indent=2, ensure_ascii=False))
+        out = format_mcp_registration(
+            cfg,
+            fmt=args.format,
+            project_id=args.project_id or None,
+        )
+        print(json.dumps(out, indent=2, ensure_ascii=False))
         return 0
 
     return 1

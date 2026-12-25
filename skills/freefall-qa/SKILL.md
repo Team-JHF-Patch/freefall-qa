@@ -15,7 +15,7 @@ description: "Windows PC 게임·GUI 앱 백그라운드 테스트 및 로컬라
 
 | 작업 단계 | 라우팅 대상 | 언제 사용합니까? |
 | --- | --- | --- |
-| 1. 초기 세팅·새 게임 스캐폴딩 | [freefall-qa-setup](../freefall-qa-setup/SKILL.md) | `.venv`가 없거나 업스트림 `freefall`을 새로 부트스트랩할 때, 새 게임을 읽기 전용으로 정찰(`inspect-target`)하고 프로파일·어댑터·크롤러를 스캐폴딩(`scaffold`)하고 MCP를 등록할 때 |
+| 1. 초기 세팅·새 게임 스캐폴딩 | [freefall-qa-setup](../freefall-qa-setup/SKILL.md) | `.venv`가 없거나 업스트림 `freefall`을 새로 부트스트랩할 때, 새 게임을 읽기 전용으로 정찰(`inspect-target`)하고 프로파일·어댑터·크롤러를 스캐폴딩(`scaffold`)하고 하네스별 MCP를 등록·검증·해제할 때 |
 | 2. 어댑터·크롤러 개발 | [freefall-qa-adapter](../freefall-qa-adapter/SKILL.md) | D3D9 백버퍼 훅, 텍스트 훅, 프록시 DLL `+6` post-prologue 공존, 내부 마우스 좌표 동기화, `BaseCrawler` 확장 스크립트를 작성·디버깅할 때 |
 | 3. 런타임 QA 실행·판정 | [freefall-qa-run](../freefall-qa-run/SKILL.md) | 세팅이 끝난 타깃에서 10개 MCP 툴로 버스트 캡처·크롤링·워치독을 돌리고, 컨택트 시트 VLM 판정(`apply-verdicts`)을 수행할 때(선택적 외부 `kr-patch-qa` 게이트 환류 포함) |
 

@@ -14,11 +14,18 @@
 - 원인: DPI-unaware 프로세스를 고해상도 모니터에서 `PrintWindow`로 캡처할 때 `GetWindowRect`/`GetClientRect` 좌표계와 비트맵 크기가 배율만큼 차이 납니다.
 - 대응: `capture.py`가 `SetProcessDpiAwarenessContext(-4)`와 `GetDpiForWindow`/`GetDpiForMonitor` 비율로 크롭 박스를 보정합니다.
 
-## `PrintWindow`가 검은 화면만 반환함
+## `PrintWindow`가 검은 화면 또는 순백 화면만 반환함
 
-- 증상: `image_stats`의 `std`가 0에 가깝고 `non_black_ratio`가 거의 0입니다.
-- 원인: 구형 Direct3D 9 Exclusive/하드웨어 서피스가 GDI/DWM `PrintWindow`에 내용을 복사하지 않습니다.
-- 대응: Frida 어댑터에서 렌더 루프(`Render`/`Present`)의 `onLeave`에 `triggerPendingFrameCapture(pDevice)`를 연결합니다. `30_d3d9_capture.js`는 `GetRenderTargetData`를 우선 시도하고 실패 시 `direct_lock`으로 폴백합니다.
+- 증상: `image_stats`의 `std`가 0에 가깝고 `non_black_ratio`가 거의 0이거나 완전 백지(`mean=255`, `std=0`)입니다.
+- 원인: 구형 Direct3D 9 Exclusive/하드웨어 서피스가 GDI/DWM `PrintWindow`에 내용을 복사하지 않거나, 초기화 단계 모달 팝업·격리 데스크톱 오류로 렌더 루프가 시작되지 못했습니다.
+- 대응: `d3d9_capture = true`를 켜면 RVA가 없는 상태에서도 `30_d3d9_capture.js`의 `initAutoD3D9PresentHook()`가 시스템 `d3d9.dll`의 `IDirect3DDevice9::Present`(vtable slot 17)를 자동 후킹(`d3d9AutoPresent: true`)합니다. 전용 어댑터가 있으면 렌더 루프의 `onLeave`에 `triggerPendingFrameCapture(pDevice)`를 연결합니다. `30_d3d9_capture.js`는 `GetRenderTargetData`를 우선 시도하고 실패 시 `direct_lock`으로 폴백합니다.
+
+## 격리 데스크톱(`exebox`)에서 D3D9 `CreateDevice` 실패 (`0x8876086a` / `D3DERR_NOTAVAILABLE`)
+
+- 증상: 에이전트 셸(`WinSta0\exebox-*` 등)에서 직접 실행한 구형 D3D9 게임이 `"This device does not support the queried technique."` 오류 팝업을 띄우고 멈추거나, `d3d9Error`가 `CreateDevice_hal_hr=0x8876086a`로 기록됩니다.
+- 원인: 격리 데스크톱 세션에서 D3D9 하드웨어 가속(`HAL`) 장치 생성이 차단됩니다.
+- 금지: `lpDesktop` 변경 등으로 격리 데스크톱 경계를 우회하지 않습니다.
+- 대응: 호스트 MCP 클라이언트의 공식 등록 경로로 `freefall-qa` MCP 서버를 등록해 일반 데스크톱 세션(`WinSta0\Default`)에서 기동합니다. 하네스별 절차는 [../../freefall-qa-setup/references/mcp-registration.md](../../freefall-qa-setup/references/mcp-registration.md)를 확인합니다.
 
 ## 백그라운드 상태에서 DirectInput 키 입력이 무시됨
 
@@ -62,3 +69,9 @@
 
 - 증상: 직접 실행한 초기 PID가 안정화 대기 중 종료되고, Steam 클라이언트가 새 PID로 게임을 재실행합니다(`RestartAppIfNecessary`).
 - 대응: 대상 게임의 Steam 매니페스트에서 공식 AppID를 확인한 뒤 프로파일 `[target.env_overrides]`에 `SteamAppId = "<appid>"`, `SteamGameId = "<appid>"`를 설정합니다(실행 중인 Steam 클라이언트와 본인 소유 정품 환경 기준).
+
+## 상대 델타 누적 마우스 게임에서 커서가 화면 밖으로 이탈함
+
+- 증상: `move` 또는 `click`을 한 번 보내면 게임 내 커서가 화면 밖(우하단 등)으로 사라지거나 버튼에 반응하지 않고, `setCursorPosBlocked`가 매 호출마다 증가합니다.
+- 원인: 구형 게임이 `SetCursorPos`로 창 내부 기준점(예: `400, 300`)에 커서를 계속 되돌리며 `WM_MOUSEMOVE`의 상대 델타를 누적하기 때문에, DPI/창 크기 배율로 확대된 절대 좌표를 보내면 한 번에 화면 밖으로 벗어납니다.
+- 대응: `cursor_guard = true` 상태에서 `10_cursor_guard.js`가 차단된 `SetCursorPos` 인자를 `ScreenToClient`로 변환해 `frida.lastSetCursorPos`에 기록하고, 어댑터가 없는 경우 `90_rpc_core.js`가 자동으로 `relative_recenter` / `postmessage_relative` 경로(`(0, 0)` 홈잉 → 기준점 기준 분할 상대 델타 → 추가 `WM_MOUSEMOVE` 없이 클릭)를 사용합니다.
