@@ -1,0 +1,65 @@
+/* Template Frida adapter for freefall-qa.
+ * Copy to profiles/adapters/<game>_adapter.js and set frida.adapter_script in your profile.
+ */
+
+(function () {
+    var RVA_RENDER = 0x0;
+    var RVA_TEXT_HOOK_POST = 0x0;
+
+    registerAdapter({
+        name: 'mygame',
+        onInit: function () {
+            if (!state.mainBase) return;
+
+            if (RVA_RENDER) {
+                Interceptor.attach(state.mainBase.add(RVA_RENDER), {
+                    onEnter: function () {
+                        // Store IDirect3DDevice9* into state.pDevicePtr if available.
+                    },
+                    onLeave: function () {
+                        if (typeof triggerPendingFrameCapture === 'function') {
+                            triggerPendingFrameCapture(state.pDevicePtr);
+                        }
+                    }
+                });
+                // Enable state.hooks.presentBefore only after state.pDevicePtr is populated.
+            }
+
+            if (RVA_TEXT_HOOK_POST) {
+                // Attach past any existing inline hook prologue (e.g., +6 bytes).
+                Interceptor.attach(state.mainBase.add(RVA_TEXT_HOOK_POST), {
+                    onEnter: function () {
+                        state.counts.textDraw += 1;
+                        try {
+                            // Adjust calling-convention argument extraction for your target binary.
+                            var strPtr = this.context.ebp
+                                ? this.context.ebp.add(PTR * 2).readPointer()
+                                : ptr(0);
+                            if (!strPtr.isNull() && strPtr.compare(ptr(0x10000)) > 0) {
+                                var res = readCStringHex(strPtr, 160);
+                                if (res && res.len > 0) {
+                                    recordTextSample(res.hex, res.len);
+                                }
+                            }
+                        } catch (e) {}
+                    }
+                });
+                state.hooks.textDraw = true;
+            }
+        },
+        onMoveMouse: function (_x, _y) {
+            return false;
+        },
+        onClickMouse: function (_x, _y, _button, _holdMs) {
+            return false;
+        },
+        onDiPoll: function () {},
+        onEnsureTextDraw: function () {
+            return { attached: !!state.hooks.textDraw };
+        },
+        getExtraStatus: function () {
+            return {};
+        },
+        extraRpc: {}
+    });
+})();

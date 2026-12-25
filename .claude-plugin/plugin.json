@@ -1,0 +1,23 @@
+{
+  "name": "freefall-qa",
+  "version": "0.1.0",
+  "description": "Windows PC 게임·GUI 앱을 업스트림 Freefall과 Frida 단일 환경에서 백그라운드 실행·캡처·로컬라이제이션 QA할 때 사용하는 타이틀·경로 비의존 4-스킬(라우터·초기 세팅/스캐폴딩·어댑터 개발·런타임 QA) 패키지.",
+  "author": {
+    "name": "Team JHF"
+  },
+  "homepage": "https://github.com/Team-JHF-Patch/freefall-qa",
+  "repository": "https://github.com/Team-JHF-Patch/freefall-qa",
+  "license": "MIT",
+  "keywords": [
+    "freefall-qa",
+    "freefall",
+    "frida",
+    "windows-qa",
+    "background-testing",
+    "localization-qa",
+    "scaffolding",
+    "d3d9",
+    "directinput",
+    "mcp"
+  ]
+}

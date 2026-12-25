@@ -1,0 +1,79 @@
+# Example profile for a legacy Direct3D 9 Windows game with a custom 2-byte glyph map.
+# All machine-specific paths and optional RVAs are injected via ${ENV_VAR} or extra_config.
+
+[target]
+name = "Sample Direct3D 9 Game"
+tool_prefix = "d3d9_sample"
+exe_name = "SampleGame.exe"
+game_dir = "${SAMPLE_GAME_DIR}"
+launch_args = []
+logical_width = 800
+logical_height = 600
+min_window_width = 640
+min_window_height = 480
+no_activate = true
+send_to_bottom = true
+stabilize_delay_s = 1.5
+target_app_label = "SAMPLE_D3D9"
+
+[target.env_overrides]
+
+[freefall]
+port = 8768
+fps = 6.0
+jpeg_quality = 75
+provider = "fake:demo"
+decider = "local"
+stale_grace_s = 6.0
+stale_mean_diff = 14.0
+scratch_dir = "${SAMPLE_SCRATCH_DIR}"
+ledger_dir = "${SAMPLE_LEDGER_DIR}"
+client_python = "${SAMPLE_CLIENT_PYTHON}"
+
+[capture]
+mode = "auto"
+pw_flag = 2
+d3d9_timeout_s = 2.0
+skip_flash_std = 6.0
+
+[frida]
+enabled = false
+cursor_guard = true
+popup_guard = true
+dinput_hook = true
+win32_key_hook = true
+d3d9_capture = true
+adapter_script = "adapters/d3d9_game_adapter.js"
+popup_suppress_patterns = ["effect_warning"]
+popup_block_patterns = ["debug"]
+
+# Place project-local RVAs and struct offsets (hex or int) in your private copy; leave 0 in shared examples.
+[frida.extra_config]
+render_rva = 0
+text_hook_rva = 0
+text_hook_post_offset = 6
+mouse_state_ptr_rva = 0
+mouse_x_offset = 0
+mouse_y_offset = 0
+mouse_moved_offset = 0
+
+[text]
+decoder = "glyph_registry"
+glyph_registry_path = "${SAMPLE_GLYPH_REGISTRY}"
+fallback_encoding = "cp950"
+
+[lint]
+enabled = true
+untranslated_regex = '[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]'
+unknown_code_regex = '<[0-9a-fA-F]{2,4}>'
+placeholder_regex = '^<[^>]{1,24}>$'
+max_display_width = 44
+max_lines = 6
+noise_texts = ["System Menu", "Sample UI Label"]
+noise_regexes = ['^Turn\s*\d+$', '^(?:j\.?lv\s*\d+|lv\s*\d+|\d+\s*/\s*\d+)$']
+
+[crawler]
+script = ""
+default_advance_cmd = "click 400 500 left"
+default_steps = 12
+roi_boxes = [[0.09, 0.11, 0.62, 0.28], [0.09, 0.78, 0.87, 0.94]]

@@ -1,0 +1,71 @@
+# Starter profile for an arbitrary Win32 application or PC game.
+# Copy this file and fill in exe_name/game_dir (or supply environment variables).
+
+[target]
+name = "Generic Win32 App"
+tool_prefix = "qa"
+exe_name = "${QA_EXE_NAME}"
+game_dir = "${QA_GAME_DIR}"
+launch_args = []
+logical_width = 800
+logical_height = 600
+min_window_width = 320
+min_window_height = 240
+no_activate = true
+send_to_bottom = true
+stabilize_delay_s = 1.5
+target_app_label = "GENERIC_WIN32"
+
+[target.env_overrides]
+
+[freefall]
+port = 8767
+fps = 6.0
+jpeg_quality = 75
+provider = "fake:demo"
+decider = "local"
+stale_grace_s = 6.0
+stale_mean_diff = 14.0
+scratch_dir = "${QA_SCRATCH_DIR}"
+ledger_dir = "${QA_LEDGER_DIR}"
+client_python = "${QA_CLIENT_PYTHON}"
+
+[capture]
+mode = "auto"
+pw_flag = 2
+d3d9_timeout_s = 2.0
+skip_flash_std = 6.0
+
+[frida]
+enabled = true
+cursor_guard = true
+popup_guard = true
+dinput_hook = true
+win32_key_hook = true
+d3d9_capture = true
+adapter_script = ""
+popup_suppress_patterns = []
+popup_block_patterns = ["debug"]
+
+[frida.extra_config]
+
+[text]
+decoder = "cp949"
+glyph_registry_path = ""
+fallback_encoding = "cp950"
+
+[lint]
+enabled = true
+untranslated_regex = '[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]'
+unknown_code_regex = '<[0-9a-fA-F]{2,4}>'
+placeholder_regex = '^<[^>]{1,24}>$'
+max_display_width = 44
+max_lines = 6
+noise_texts = []
+noise_regexes = []
+
+[crawler]
+script = ""
+default_advance_cmd = "click 400 500 left"
+default_steps = 12
+roi_boxes = [[0.09, 0.78, 0.87, 0.94]]

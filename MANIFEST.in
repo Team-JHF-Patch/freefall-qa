@@ -1,0 +1,4 @@
+include LICENSE NOTICE README.md CHANGELOG.md
+recursive-include skills *
+recursive-include src/freefall_qa/frida_core *.js
+global-exclude __pycache__ *.py[cod]

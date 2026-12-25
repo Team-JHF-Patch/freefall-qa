@@ -1,0 +1,58 @@
+name: Validate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: validate-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - name: Validate repository integrity, leaks, and git history
+        run: python -X utf8 scripts/validate_skill_repo.py --strict-tracked --check-history
+
+      - name: Run offline unit tests
+        env:
+          PYTHONPATH: src
+        run: |
+          python -m pip install pillow websockets pytest
+          python -m pytest tests -v
+
+      - name: Verify non-editable wheel bundles all skills
+        shell: bash
+        run: |
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          python -m venv "$TMP_DIR/venv"
+          if [ -x "$TMP_DIR/venv/Scripts/python.exe" ]; then
+            PY="$TMP_DIR/venv/Scripts/python.exe"
+          else
+            PY="$TMP_DIR/venv/bin/python"
+          fi
+          "$PY" -m pip install --no-deps .
+          "$PY" -m pip install pillow websockets
+          "$PY" -c "import subprocess, sys; from pathlib import Path; d = Path(sys.argv[1]); subprocess.check_call([sys.executable, '-m', 'freefall_qa', 'install-skill', '--target', str(d / 'skills')], cwd=str(d)); assert (d / 'skills' / 'freefall-qa' / 'SKILL.md').is_file(); assert (d / 'skills' / 'freefall-qa-setup' / 'SKILL.md').is_file(); assert (d / 'skills' / 'freefall-qa-adapter' / 'SKILL.md').is_file(); assert (d / 'skills' / 'freefall-qa-run' / 'SKILL.md').is_file(); print('wheel skill bundle ok')" "$TMP_DIR"

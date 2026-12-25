@@ -1,0 +1,71 @@
+# Target profile template for freefall-qa.
+# Avoid committing machine-specific absolute paths; inject them via ${ENV_VAR}.
+
+[target]
+name = "My Windows Game"
+tool_prefix = "mygame"
+exe_name = "MyGame.exe"
+game_dir = "${MYGAME_DIR}"
+launch_args = []
+logical_width = 800
+logical_height = 600
+min_window_width = 640
+min_window_height = 480
+no_activate = true
+send_to_bottom = true
+stabilize_delay_s = 1.5
+target_app_label = "MYGAME"
+
+[target.env_overrides]
+
+[freefall]
+port = 8768
+fps = 6.0
+jpeg_quality = 75
+provider = "fake:demo"
+decider = "local"
+stale_grace_s = 6.0
+stale_mean_diff = 14.0
+scratch_dir = "${MYGAME_SCRATCH_DIR}"
+ledger_dir = "${MYGAME_LEDGER_DIR}"
+client_python = "${MYGAME_CLIENT_PYTHON}"
+
+[capture]
+mode = "auto" # "printwindow" | "d3d9" | "auto"
+pw_flag = 2
+d3d9_timeout_s = 2.0
+skip_flash_std = 6.0
+
+[frida]
+enabled = false
+cursor_guard = true
+popup_guard = true
+dinput_hook = true
+win32_key_hook = true
+d3d9_capture = true
+adapter_script = "" # e.g. "adapters/mygame_adapter.js"
+popup_suppress_patterns = []
+popup_block_patterns = ["debug"]
+
+[frida.extra_config]
+
+[text]
+decoder = "cp949" # "utf8" | "cp949" | "cp950" | "shift_jis" | "glyph_registry"
+glyph_registry_path = ""
+fallback_encoding = "cp950"
+
+[lint]
+enabled = true
+untranslated_regex = '[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]'
+unknown_code_regex = '<[0-9a-fA-F]{2,4}>'
+placeholder_regex = '^<[^>]{1,24}>$'
+max_display_width = 44
+max_lines = 6
+noise_texts = []
+noise_regexes = []
+
+[crawler]
+script = ""
+default_advance_cmd = "click 400 500 left"
+default_steps = 12
+roi_boxes = [[0.09, 0.78, 0.87, 0.94]]

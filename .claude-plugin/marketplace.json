@@ -1,0 +1,15 @@
+{
+  "name": "freefall-qa",
+  "description": "Windows PC 게임·GUI 앱 백그라운드 테스트 및 로컬라이제이션 QA용 Freefall + Frida 4-스킬 마켓플레이스.",
+  "owner": {
+    "name": "Team JHF"
+  },
+  "plugins": [
+    {
+      "name": "freefall-qa",
+      "source": "./",
+      "version": "0.1.0",
+      "description": "업스트림 Freefall(고정 커밋)과 Frida·MCP·pywin32를 단일 .venv로 통합한 4-스킬 라우팅 패키지(라우터·초기 세팅/스캐폴딩·어댑터/크롤러 개발·런타임 QA/VLM 판정)."
+    }
+  ]
+}

@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "freefall-qa"
+version = "0.1.0"
+description = "Reusable background test and localization QA harness built on Freefall and Frida for Windows PC apps and games"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+# Single unified runtime: fetch upstream Freefall at a pinned commit and ship
+# Frida, MCP, Pillow, WebSockets, and pywin32 in one environment.
+dependencies = [
+  "freefall @ git+https://github.com/walidboulanouar/freefall.git@88520b21c6afdb85ad616d3486ca6cf988a40eeb",
+  "frida>=16.0",
+  "mcp>=1.26",
+  "pillow>=10.0",
+  "websockets>=13.0",
+  "pywin32>=306; sys_platform == 'win32'",
+]
+
+[project.urls]
+Homepage = "https://github.com/Team-JHF-Patch/freefall-qa"
+Repository = "https://github.com/Team-JHF-Patch/freefall-qa"
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+freefall-qa = "freefall_qa.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+freefall_qa = ["frida_core/*.js"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

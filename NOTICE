@@ -1,0 +1,35 @@
+Freefall QA
+Copyright (c) 2026 Team JHF
+https://github.com/Team-JHF-Patch/freefall-qa
+
+This repository is licensed under the MIT License. See LICENSE for the full license text.
+
+Scope and Excluded Materials
+This repository contains only generic Windows background testing and localization QA orchestration code, profile/adapter templates, skill metadata, documentation, and repository integrity validation scripts. It does not distribute game executables, original game assets, save data, title-specific memory offsets or RVAs, decryption keys, or copyrighted translations.
+
+Third-Party Tools and Dependencies
+External open-source tools and libraries referenced or installed at bootstrap time—including upstream Freefall (walidboulanouar/freefall, MIT License), Frida (wxWindows Library Licence), MCP SDK, Pillow, WebSockets, and pywin32—are not vendored in this repository. Each dependency remains governed by its own copyright and license terms. Users are responsible for reviewing the license and security posture of external packages before installing or running them.
+
+Trademarks and Non-Affiliation
+Product names, graphics API names, operating system names, and agent harness names mentioned in this repository are trademarks or registered trademarks of their respective owners. This project is independent and is not affiliated with, endorsed by, or sponsored by any of those rights holders.
+
+Copyrighted Works, Anti-Cheat, and DRM Boundary
+This repository does not support DRM circumvention, anti-cheat bypass, copy-protection removal, or unauthorized distribution of copyrighted game files. Use dynamic instrumentation and automation only on software you own and are authorized to test, in isolated environments without online anti-cheat services.
+
+---
+
+Freefall QA 고지 사항
+
+이 저장소는 MIT 라이선스를 따릅니다. 라이선스 전문은 LICENSE 파일에 있습니다.
+
+포함 범위와 미포함 대상
+이 저장소는 범용 Windows 백그라운드 테스트 및 로컬라이제이션 QA 오케스트레이션 코드, 프로파일·어댑터 템플릿, 스킬 메타데이터, 문서, 저장소 무결성 검증 스크립트만 포함합니다. 게임 실행 파일, 원본 게임 리소스, 세이브 데이터, 특정 타이틀의 메모리 오프셋이나 RVA, 복호화 키, 저작권이 있는 번역문은 포함하지 않습니다.
+
+외부 도구와 의존성
+부트스트랩 시 설치하거나 문서에서 참조하는 외부 오픈소스 패키지(업스트림 `walidboulanouar/freefall` MIT 라이선스, Frida wxWindows Library Licence, MCP SDK, Pillow, WebSockets, pywin32 등)는 이 저장소에 동봉되지 않습니다. 각 의존성의 저작권과 라이선스는 원저작자에게 있으며, 설치·실행 전에 라이선스와 보안 조건을 직접 확인해야 합니다.
+
+상표와 비제휴 고지
+이 저장소에 언급된 제품명, 그래픽 API명, 운영체제명, 에이전트 하네스명은 각 권리자의 자산입니다. 이 프로젝트는 해당 권리자와 공식 제휴, 후원 또는 승인 관계가 없습니다.
+
+저작물·안티치트·DRM 경계
+이 저장소는 DRM 우회, 안티치트 우회, 복사 방지 해제, 저작권이 있는 게임 원본 파일의 무단 배포를 지원하지 않습니다. 동적 계측과 자동화는 정당하게 보유하고 테스트 권한이 있는 소프트웨어의 격리 환경에서만 사용해야 하며, 온라인 안티치트 보호 환경에서는 사용하지 않습니다.

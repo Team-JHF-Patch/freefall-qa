@@ -1,0 +1,40 @@
+{
+  "name": "freefall-qa",
+  "version": "0.1.0",
+  "description": "Use when setting up, scaffolding, adapting, or running background capture, input, and localization QA for Windows PC games or GUI apps via pinned upstream Freefall and Frida (4 routed skills).",
+  "author": {
+    "name": "Team JHF"
+  },
+  "homepage": "https://github.com/Team-JHF-Patch/freefall-qa",
+  "repository": "https://github.com/Team-JHF-Patch/freefall-qa",
+  "license": "MIT",
+  "keywords": [
+    "freefall-qa",
+    "freefall",
+    "frida",
+    "windows-qa",
+    "background-testing",
+    "localization-qa",
+    "scaffolding",
+    "d3d9",
+    "directinput",
+    "mcp"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Freefall QA",
+    "shortDescription": "Path-independent 4-skill Windows QA pipeline on Freefall and Frida.",
+    "longDescription": "Single-venv, title-agnostic Windows background testing and localization QA suite featuring four routed skills (router, setup/scaffolding, Frida adapter/crawler authoring, runtime QA/VLM ledger review) plus read-only PE target reconnaissance.",
+    "developerName": "Team JHF",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Analyze",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "Inspect this Windows target read-only and scaffold a portable freefall-qa profile.",
+      "Bootstrap a unified freefall-qa venv with pinned upstream freefall and run doctor.",
+      "Author and syntax-check a registerAdapter hook script, then register MCP tools."
+    ]
+  }
+}
