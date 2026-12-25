@@ -15,7 +15,7 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-EXPECTED_REPO_URL = "https://github.com/Team-JHF-Patch/freefall-qa"
+EXPECTED_REPO_URL = "https://github.com/Team-JHF-Patch/jhf-freefall-qa"
 EXPECTED_SKILLS = ("freefall-qa", "freefall-qa-adapter", "freefall-qa-run", "freefall-qa-setup")
 REQUIRED_ROOT_FILES = (
     ".gitignore",

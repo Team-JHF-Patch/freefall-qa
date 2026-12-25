@@ -49,6 +49,7 @@ def test_upstream_spec_and_pyproject_dependencies():
 
 
 def test_bootstrap_script_pins_ref_and_redaction(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    assert DEFAULT_FREEFALL_QA_REPO == "git+https://github.com/Team-JHF-Patch/jhf-freefall-qa.git"
     boot = _load_bootstrap_module()
     assert boot.DEFAULT_FREEFALL_QA_REPO == DEFAULT_FREEFALL_QA_REPO
     assert boot.UPSTREAM_FREEFALL_REPO == UPSTREAM_FREEFALL_REPO

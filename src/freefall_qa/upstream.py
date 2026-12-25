@@ -19,7 +19,7 @@ from typing import Any
 from .profile import load_profile
 from .win32 import SECRET_ENV_NAMES, SECRET_ENV_SUFFIXES
 
-DEFAULT_FREEFALL_QA_REPO = "git+https://github.com/Team-JHF-Patch/freefall-qa.git"
+DEFAULT_FREEFALL_QA_REPO = "git+https://github.com/Team-JHF-Patch/jhf-freefall-qa.git"
 UPSTREAM_FREEFALL_REPO = "https://github.com/walidboulanouar/freefall.git"
 UPSTREAM_FREEFALL_TAG = "v0.3.1"
 UPSTREAM_FREEFALL_COMMIT = "88520b21c6afdb85ad616d3486ca6cf988a40eeb"

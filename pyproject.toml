@@ -21,8 +21,8 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/Team-JHF-Patch/freefall-qa"
-Repository = "https://github.com/Team-JHF-Patch/freefall-qa"
+Homepage = "https://github.com/Team-JHF-Patch/jhf-freefall-qa"
+Repository = "https://github.com/Team-JHF-Patch/jhf-freefall-qa"
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
